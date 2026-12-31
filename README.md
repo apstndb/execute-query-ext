@@ -14,23 +14,16 @@ execute_query_ext --mode=lex --lexer_stage=raw,public,attached 'SELECT 123.abc'
 | `public` | `GetParseTokens` | `7:11` `VALUE` `123.`, `11:14` `IDENTIFIER_OR_KEYWORD` `abc` |
 | `attached` | Direct parser token stream | `7:11` `FLOATING_POINT_LITERAL` `123.`, `11:14` `IDENTIFIER` `abc` |
 
-Compare GoogleSQL `2026.12.3` with the [Spanner Emulator DDL inspector](#inspect-spanner-ddl) (`1.5.63`) locally. Neither parser verifies service support or applies schema changes.
+> **Production compatibility:** The bundled GoogleSQL front end may differ in version from those used by BigQuery and Spanner. The [Spanner Emulator DDL parser](#inspect-spanner-ddl) may accept statements that production Spanner rejects, or vice versa. Verify support in the target service. Local DDL inspection does not apply schema changes.
 
 ## Install the CLI and optional skill
 
-> **Pre-release status:** No release has been published yet. Until the first release is tagged, [build from source](#build-from-source).
-
-Once a version is published, add it to your project's `mise.toml`. The example below targets the planned first release candidate (`0.20261203.0-rc.1`); omit `prerelease = true` for a regular release:
-
-```toml
-[tools]
-"packslip:github.com/apstndb/execute-query-ext" = { version = "0.20261203.0-rc.1", workflow = "ci.yml", prerelease = true }
-```
+Choose a version from [GitHub Releases](https://github.com/apstndb/execute-query-ext/releases). Copy the `packslip:` entry from its **Installation** section into `[tools]` in your project's `mise.toml`. For a pre-release, keep `prerelease = true`.
 
 ```sh
 mise install
 mise exec -- execute_query_ext --version
-mise skills sync --dir .agents/skills
+mise skills sync --dir .agents/skills  # optional
 ```
 
 - The [packslip backend](https://mise.jdx.dev/dev-tools/backends/packslip.html) verifies the Sigstore release signature and archive checksums before installing `execute_query_ext` and `spanner_ddl_inspector` together.
@@ -41,7 +34,7 @@ mise skills sync --dir .agents/skills
 
 Building from source requires `mise`, Git, C/C++ platform build tools, a local JDK for JavaCC, and `tzdata` on a target build host (`macos-arm64`, `linux-x64`, or `linux-arm64`). Review and trust `mise.toml` before running tasks. `mise.lock` pins Bazelisk, Node, `actionlint`, Arbitre, `gh`, `regctl`, and `packslip`, but not the JDK.
 
-The build uses two workspaces with Bazel `9.3.2`. [upstream.txt](upstream.txt) pins GoogleSQL `2026.12.3` in `.tmp/upstream`; [emulator.txt](emulator.txt) pins Spanner Emulator `1.5.63` in `.tmp/emulator`. If a pin changes, move the corresponding workspace aside before rebuilding. Changes to `patches/` also require a fresh `.tmp/upstream`. Keep `bin/execute_query_ext` and `bin/spanner_ddl_inspector` together.
+The build uses separate Bazel workspaces for GoogleSQL (`.tmp/upstream`) and Spanner Emulator (`.tmp/emulator`). [upstream.txt](upstream.txt) and [emulator.txt](emulator.txt) pin the respective source revisions and Bazel versions. If a pin changes, move the corresponding workspace aside before rebuilding. Changes to `patches/` also require a fresh `.tmp/upstream`. Keep `bin/execute_query_ext` and `bin/spanner_ddl_inspector` together.
 
 ```sh
 mise install --locked
@@ -93,7 +86,7 @@ bin/execute_query_ext --web --port=8080
 
 ### Where the probes sit in GoogleSQL
 
-The 11 stages are separate reads of the input, not sequential compiler passes. In [GoogleSQL 2026.12.3](https://github.com/google/googlesql/blob/0a80a3b976a6e2e3f892ed615e63ee9c72ea8a3e/googlesql/parser/googlesql.tm), `raw` calls the generated scanner directly. The other probes use its [`GoogleSqlTokenizer` stream wrapper](https://github.com/google/googlesql/blob/0a80a3b976a6e2e3f892ed615e63ee9c72ea8a3e/googlesql/parser/tokenizer.cc#L45-L65) (`stream`) and branch from there:
+The 11 stages are separate reads of the input, not sequential compiler passes. The `raw` probe calls the scanner generated from the [GoogleSQL grammar](https://github.com/google/googlesql/blob/0a80a3b976a6e2e3f892ed615e63ee9c72ea8a3e/googlesql/parser/googlesql.tm) directly. The other probes use its [`GoogleSqlTokenizer` stream wrapper](https://github.com/google/googlesql/blob/0a80a3b976a6e2e3f892ed615e63ee9c72ea8a3e/googlesql/parser/tokenizer.cc#L45-L65) (`stream`) and branch from there:
 
 ```text
 SQL bytes
@@ -175,17 +168,19 @@ An Emulator-only update increments the extension revision. Check `--version` for
 
 The configured GitHub Actions workflow (`ci.yml`) defines native build jobs for `darwin-arm64` (`macos-15`), `linux-amd64` (`ubuntu-24.04`), and `linux-arm64` (`ubuntu-24.04-arm`), cancelling superseded pull-request runs and retaining build artifacts for seven days. Both `ci` and `ci-linux` run `ci:lint` (`actionlint` plus Arbitre's `pedantic` profile). Pull requests, pushes to `main`, and manual dispatches only build and test; only a matching `v0.*` tag push to `apstndb/execute-query-ext` can run the publication job after all three platform builds pass.
 
-Release tags follow `v0.YYYYMMRR.N`, encoding the pinned GoogleSQL version in `upstream.txt` with zero-padded month and release numbers followed by the extension revision (for example, `v0.20261203.0` for GoogleSQL `2026.12.3`). Pre-releases append `-alpha.N`, `-beta.N`, or `-rc.N` (`N >= 1`), ordered `alpha < beta < rc < regular` within the same revision.
+Release tags follow `v0.YYYYMMRR.N`. `YYYYMMRR` encodes the GoogleSQL version in `upstream.txt` with zero-padded month and release numbers. `N` is the extension revision, starting at zero. Pre-releases append `-alpha.K`, `-beta.K`, or `-rc.K` (`K >= 1`), ordered `alpha < beta < rc < regular` within the same revision.
+
+Set `TAG` to the full tag you want to preview, including the leading `v`:
 
 ```sh
-mise run release:preview -- v0.20261203.0-rc.1  # Targets and notes
-mise run release:notes -- v0.20261203.0-rc.1    # Markdown body only
+mise run release:preview -- "$TAG"  # Targets and notes
+mise run release:notes -- "$TAG"    # Markdown body only
 ```
 
-Both commands run offline with installed tools. For the planned initial RC (`v0.20261203.0-rc.1`) and initial regular release (`v0.20261203.0`), offline previews assume no prior release baseline and show placeholders for the OCI index digest; at publication, the first release without a baseline in each track uses built-in highlights, while later pre-releases compare against the previous published release and regular releases compare against the previous regular release (drafts are never comparison baselines).
+Both commands run offline with installed tools. They show a placeholder for the OCI index digest and do not query GitHub for changes. At publication, pre-releases compare against the previous published release and regular releases against the previous regular release. Drafts are excluded. If there is no baseline, the notes use built-in highlights.
 
 - `mise run release:test`: exercises offline archive verification, OCI index assembly, tag ordering, and simulated publication.
 - `mise run release:prepare`: verifies unmerged CI artifacts downloaded under `artifacts/execute-query-ext-<platform>/` (checksums, `GOOGLESQL_COMMIT`, `EMULATOR_COMMIT`, `VERSION`, bundled `SKILL.md`, and Linux OCI platforms) and stages release assets in `dist/release-*/` without network calls.
-- `mise run release:publish` (tag job only): runs `prepare`, rejects duplicate tags and rollbacks across GitHub Releases and GHCR, signs the three native archives via Sigstore OIDC (`packslip.sigstore.json`), verifies the OIDC bundle, creates a draft GitHub release with the archives, `packslip.sigstore.json`, and combined `SHA256SUMS`, pushes the multi-platform OCI index (for example, `ghcr.io/apstndb/execute-query-ext:0.20261203.0`), re-verifies the remote tag SHA and digest, and publishes the draft. Only regular releases update GitHub Latest and GHCR `latest`; pre-releases such as `v0.20261203.0-rc.1` publish only their versioned tag.
+- `mise run release:publish` (tag job only): runs `prepare`, rejects duplicate tags and rollbacks across GitHub Releases and GHCR, signs the three native archives via Sigstore OIDC (`packslip.sigstore.json`), verifies the OIDC bundle, creates a draft GitHub release with the archives, `packslip.sigstore.json`, and combined `SHA256SUMS`, pushes the multi-platform OCI index to `ghcr.io/apstndb/execute-query-ext`, re-verifies the remote tag SHA and digest, and publishes the draft. Only regular releases update GitHub Latest and GHCR `latest`; pre-releases publish only their versioned tag.
 
 Cross-service publication is not atomic. If interrupted, inspect the draft release, uploaded assets, and GHCR digests before recovering; never retag a published version, and if only the `:latest` promotion failed, copy the verified release digest separately.
