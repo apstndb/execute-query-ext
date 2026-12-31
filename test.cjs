@@ -153,6 +153,30 @@ function cli() {
       full.filter(x=>!('sql_escaped' in x)).map(({image,hex,error,...row})=>row));
   }
   invoke(['--mode=lex','--lexer_ranges',query],null,exe,false);
+  const batch = ['--mode=lex','--lexer_jsonl','--input_format=jsonl'];
+  const frame = (id,sql)=>JSON.stringify({id,sql_base64:Buffer.from(sql).toString('base64')});
+  const samples = ['', 'SELECT \0',Buffer.from([0xe3,0x81]),"SELECT 'open",query];
+  for (const extra of [[],['--lexer_ranges']]) {
+    const lines = samples.map((sql,i)=>frame('x"\n'+i,sql));
+    const expected = samples.flatMap((sql,i)=>{
+      const rows = layers('all',sql,extra);
+      assert.deepEqual(rows.filter(r=>'ok' in r).map(r=>r.stage).sort(),[...modes].sort());
+      const key = {frame:i+1,id:'x"\n'+i};
+      return [{...key,event:'begin'},...rows,{...key,event:'end'}];
+    });
+    const result = invoke([...batch,...extra,'-'],lines.join('\n')).trim().split('\n');
+    assert.deepEqual(result.map(s=>JSON.parse(s)),expected);
+  }
+  const invalid = ['{','', '{"id":"bad","sql_base64":"%%"}','x'.repeat(131073),
+                   frame('large',Buffer.alloc(65537))];
+  const recovered = invoke([...batch,'--lexer_stage=public','-'],
+    [...invalid,frame('last',query)].join('\n')+'\n').trim().split('\n').map(s=>JSON.parse(s));
+  assert.deepEqual(recovered.slice(0,5),[null,null,'bad',null,'large'].map((id,i)=>
+    ({id,frame:i+1,event:'end',error:'invalid_request'})));
+  assert.deepEqual(recovered.slice(5),[{id:'last',frame:6,event:'begin'},...layers('public',query),
+    {id:'last',frame:6,event:'end'}]);
+  invoke([...batch,query],null,exe,false);
+  invoke(['--input_format=jsonl','--mode=execute','-'],'',exe,false);
   assert.equal(big.find(x=>x.stage==='public' && 'ok' in x).ok,false);
   assert.equal(big.at(-1).ok,true);
   const adjacent = layers('image','SELECT 123.abc/**/+ 1');

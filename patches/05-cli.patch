@@ -13,14 +13,23 @@ diff --git a/googlesql/tools/execute_query/execute_query.cc b/googlesql/tools/ex
  #include "googlesql/base/logging.h"
 +#include "eqext/lexer.h"
  #include "googlesql/tools/execute_query/execute_query_tool.h"
-@@ -55,3 +56,5 @@
+@@ -55,3 +56,6 @@
  ABSL_FLAG(std::string, sql_file, "", "File to read SQL from.");
++ABSL_FLAG(std::string, input_format, "sql", "sql or jsonl (independent lexer requests on stdin).");
 +ABSL_FLAG(bool, show_language_options, false,
 +          "Print effective GoogleSQL features and reservable keywords as JSON, without SQL.");
 
  namespace googlesql {
-@@ -66,3 +69,12 @@
+@@ -66,3 +70,20 @@
    const bool has_args = !args.empty();
++  if (has_web && absl::GetFlag(FLAGS_lexer_ranges)) {
++    return absl::InvalidArgumentError("--lexer_ranges cannot be used with --web");
++  }
++  const auto format = absl::GetFlag(FLAGS_input_format);
++  if (format != "sql" && (format != "jsonl" || args.size() != 1 || args[0] != "-" ||
++                          !absl::GetFlag(FLAGS_lexer_jsonl))) {
++    return absl::InvalidArgumentError("Expected sql or --input_format=jsonl --mode=lex --lexer_jsonl -");
++  }
 +  if (absl::GetFlag(FLAGS_show_language_options)) {
 +    if (has_web || has_sql_file || has_args) {
 +      return absl::InvalidArgumentError("--show_language_options does not accept input");
@@ -32,6 +41,18 @@ diff --git a/googlesql/tools/execute_query/execute_query.cc b/googlesql/tools/ex
 +  }
 
    int input_modes_selected = (has_interactive ? 1 : 0) + (has_web ? 1 : 0) +
+@@ -91,3 +112,11 @@
+                    MakeWriterFromFlags(config, std::cout));
++  if (format == "jsonl") {
++    if (config.tool_modes().size() != 1) {
++      return absl::InvalidArgumentError("--input_format=jsonl requires --mode=lex alone");
++    }
++    return eqext::ReadRequests(std::cin, std::cout, [&](absl::string_view input) {
++      return ExecuteQuery(input, config, *writer);
++    });
++  }
+
+   std::string sql;
 diff --git a/googlesql/tools/execute_query/execute_query_tool.cc b/googlesql/tools/execute_query/execute_query_tool.cc
 --- a/googlesql/tools/execute_query/execute_query_tool.cc
 +++ b/googlesql/tools/execute_query/execute_query_tool.cc
@@ -60,3 +81,11 @@ diff --git a/googlesql/tools/execute_query/execute_query_tool.cc b/googlesql/too
 -        input, absl::GetFlag(FLAGS_lexer_stage), json, &results));
 +        input, absl::GetFlag(FLAGS_lexer_stage), json, absl::GetFlag(FLAGS_lexer_ranges), &results));
      for (const auto& result : results) {
+diff --git a/googlesql/tools/execute_query/execute_query_tool.h b/googlesql/tools/execute_query/execute_query_tool.h
+--- a/googlesql/tools/execute_query/execute_query_tool.h
++++ b/googlesql/tools/execute_query/execute_query_tool.h
+@@ -379,3 +379,4 @@
+ ABSL_DECLARE_FLAG(bool, lexer_jsonl);
++ABSL_DECLARE_FLAG(bool, lexer_ranges);
+
+ // Exposed for tests only

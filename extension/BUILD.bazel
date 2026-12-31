@@ -9,7 +9,7 @@ cc_library(
 
 cc_library(
     name = "lexer",
-    srcs = ["ddl.cc", "lexer.cc"],
+    srcs = ["ddl.cc", "lexer.cc", "requests.cc"],
     hdrs = ["lexer.h"],
     include_prefix = "eqext",
     visibility = ["@//googlesql/tools/execute_query:__pkg__"],
@@ -20,6 +20,7 @@ cc_library(
         "@//googlesql/parser:tm_lexer",
         "@//googlesql/parser:tokenizer",
         "@//googlesql/parser/macros:token_provider",
+        "@//googlesql/public:json_value",
         "@//googlesql/public:language_options",
         "@//googlesql/public:parse_helpers",
         "@//googlesql/public:parse_resume_location",

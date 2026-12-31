@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+#include <iosfwd>
 #include <string>
 #include <vector>
 
@@ -10,6 +12,8 @@
 namespace eqext {
 absl::Status SetReservations(absl::string_view policy, googlesql::LanguageOptions* language);
 std::string LanguageJson(googlesql::LanguageOptions language);
+absl::Status ReadRequests(std::istream& in, std::ostream& out,
+                          const std::function<absl::Status(absl::string_view)>& inspect);
 
 enum class Input { Statement, Expression, Script };
 struct Stage {
