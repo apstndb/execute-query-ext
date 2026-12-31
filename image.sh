@@ -8,7 +8,7 @@ esac
 
 stage=".tmp/package/$platform"
 out="dist/$platform"
-image="execute-query-ext:ci-$(git -C .tmp/upstream rev-parse HEAD)-$platform"
+image="execute-query-ext:ci-$(<"$stage/GOOGLESQL_COMMIT")-$platform"
 docker build --file Dockerfile --tag "$image" "$stage"
 docker run --rm --network none "$image" > .tmp/container-version.txt
 cmp "$stage/VERSION" .tmp/container-version.txt

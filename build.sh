@@ -52,7 +52,7 @@ if [[ "$(uname -s)" == Linux ]]; then
 fi
 source "$root/ci-cache.sh"
 configure_cache google
-bazelisk --output_base="$base/bazel" build "${flags[@]}" //googlesql/tools/execute_query:execute_query
+run_bazel google --output_base="$base/bazel" build "${flags[@]}" //googlesql/tools/execute_query:execute_query
 install -m 755 bazel-bin/googlesql/tools/execute_query/execute_query "$root/bin/execute_query_ext.new"
 if [[ "$(uname -s)" == Darwin ]]; then
   strip -S -x "$root/bin/execute_query_ext.new"

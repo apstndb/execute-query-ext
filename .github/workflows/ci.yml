@@ -20,20 +20,23 @@ permissions:
 
 jobs:
   build:
-    name: Build ${{ matrix.platform }}
+    name: Build ${{ matrix.platform }} (${{ matrix.part }})
     strategy:
       fail-fast: false
       matrix:
         include:
           - runner: ubuntu-24.04
             platform: linux-amd64
-            task: ci-linux
+            part: linux
           - runner: ubuntu-24.04-arm
             platform: linux-arm64
-            task: ci-linux
+            part: linux
           - runner: macos-15
             platform: darwin-arm64
-            task: ci
+            part: ddl
+          - runner: macos-15
+            platform: darwin-arm64
+            part: google
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 300
     env:
@@ -59,24 +62,40 @@ jobs:
         id: toolchain
         if: ${{ env.EQEXT_CACHE == 'true' }}
         shell: bash
-        run: echo "id=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+        run: |
+          tool=$(mise which bazelisk)
+          digest=$(shasum -a 256 "$tool")
+          node_version=$(mise exec -- node --version)
+          {
+            echo "id=$ImageOS-$ImageVersion"
+            echo "bazelisk=${digest%% *}"
+            echo "node=$node_version"
+          } >> "$GITHUB_OUTPUT"
       - name: Restore DDL inspector
-        if: ${{ github.ref_type != 'tag' && !inputs.disable_cache }}
+        if: ${{ github.ref_type != 'tag' && !inputs.disable_cache && env.EQEXT_OPT != '1' && matrix.part != 'google' }}
         id: ddl
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: .tmp/ci-cache/ddl
-          key: ddl-fastbuild-${{ matrix.platform }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('emulator.txt', 'ddl/**', 'build-ddl.sh', 'ci-cache.sh', 'mise.lock') }}
+          path: .tmp/parts/ddl
+          key: ddl-fastbuild-${{ matrix.platform }}-${{ steps.toolchain.outputs.id }}-${{ steps.toolchain.outputs.bazelisk }}-${{ steps.toolchain.outputs.node }}-${{ hashFiles('emulator.txt', 'ddl/**', 'build-ddl.sh', 'ci-cache.sh', 'ci-build.sh', 'ci-parts.cjs', 'notices.cjs') }}
+      # The dev version banner includes both upstream pins. Tests and linters aren't build inputs.
+      - name: Restore GoogleSQL binary
+        if: ${{ github.ref_type != 'tag' && !inputs.disable_cache && env.EQEXT_OPT != '1' && matrix.part != 'ddl' }}
+        id: google
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tmp/parts/google
+          key: google-fastbuild-${{ matrix.platform }}-${{ steps.toolchain.outputs.id }}-${{ steps.toolchain.outputs.bazelisk }}-${{ steps.toolchain.outputs.node }}-${{ hashFiles('upstream.txt', 'emulator.txt', 'extension/**', 'patches/**', 'assets.cjs', 'release.cjs', 'build.sh', 'ci-cache.sh', 'ci-build.sh', 'ci-parts.cjs', 'notices.cjs') }}
       # Bazel validates individual actions against their inputs, including local patches.
       - name: Restore Bazel actions and downloads
-        if: ${{ github.ref_type != 'tag' && !inputs.disable_cache }}
+        if: ${{ github.ref_type != 'tag' && !inputs.disable_cache && env.EQEXT_OPT != '1' && matrix.part != 'ddl' && steps.google.outputs.cache-hit != 'true' }}
         id: bazel
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             .tmp/ci-cache/disk
             .tmp/ci-cache/repo/content_addressable
-          key: bazel-fastbuild-${{ matrix.platform }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('upstream.txt', 'emulator.txt', 'build.sh', 'ci-cache.sh', 'mise.lock') }}
+          key: bazel-fastbuild-${{ matrix.platform }}-${{ steps.toolchain.outputs.id }}-${{ steps.toolchain.outputs.bazelisk }}-${{ hashFiles('upstream.txt', 'build.sh', 'ci-cache.sh') }}
       - name: Run CI
         shell: bash
         run: |
@@ -84,11 +103,30 @@ jobs:
           unset ANDROID_HOME ANDROID_SDK_ROOT
           mise run "$TASK"
         env:
-          TASK: ${{ matrix.task }}
+          TASK: ci:${{ matrix.part }}
+          EQEXT_LOG_DIR: ${{ runner.temp }}/build-logs
           EQEXT_DDL_HIT: ${{ steps.ddl.outputs.cache-hit }}
-          JOBS: '2'
+          EQEXT_GOOGLE_HIT: ${{ steps.google.outputs.cache-hit }}
+          JOBS: ${{ runner.os == 'Linux' && '4' || '2' }}
           EXPECTED_PLATFORM: ${{ matrix.platform }}
+      - name: Upload build diagnostics
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: build-logs-${{ matrix.platform }}-${{ matrix.part }}
+          path: ${{ runner.temp }}/build-logs/
+          if-no-files-found: error
+          retention-days: 7
+      - name: Transfer macOS component
+        if: ${{ runner.os == 'macOS' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: component-${{ matrix.part }}
+          path: .tmp/parts/${{ matrix.part }}/
+          if-no-files-found: error
+          retention-days: 7
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: ${{ runner.os == 'Linux' }}
         with:
           name: execute-query-ext-${{ matrix.platform }}
           path: dist/${{ matrix.platform }}/
@@ -96,14 +134,20 @@ jobs:
           if-no-files-found: error
           retention-days: 7
       - name: Save DDL inspector
-        if: ${{ env.SAVE_CACHE == 'true' && steps.ddl.outputs.cache-hit != 'true' }}
+        if: ${{ env.SAVE_CACHE == 'true' && steps.ddl.outcome == 'success' && steps.ddl.outputs.cache-hit != 'true' }}
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: .tmp/ci-cache/ddl
+          path: .tmp/parts/ddl
           key: ${{ steps.ddl.outputs.cache-primary-key }}
+      - name: Save GoogleSQL binary
+        if: ${{ env.SAVE_CACHE == 'true' && steps.google.outcome == 'success' && steps.google.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tmp/parts/google
+          key: ${{ steps.google.outputs.cache-primary-key }}
       - name: Limit Bazel cache upload
         id: limit
-        if: ${{ env.SAVE_CACHE == 'true' && steps.bazel.outputs.cache-hit != 'true' }}
+        if: ${{ env.SAVE_CACHE == 'true' && steps.bazel.outcome == 'success' && steps.bazel.outputs.cache-hit != 'true' }}
         shell: bash
         run: mise run ci:cache-limit
       - name: Save Bazel actions and downloads
@@ -115,9 +159,44 @@ jobs:
             .tmp/ci-cache/repo/content_addressable
           key: ${{ steps.bazel.outputs.cache-primary-key }}
 
+  macos:
+    name: Test and package darwin-arm64
+    needs: build
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5
+        with:
+          version: 2026.12.21
+          cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: component-ddl
+          path: .tmp/parts/ddl
+          digest-mismatch: error
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: component-google
+          path: .tmp/parts/google
+          digest-mismatch: error
+      - run: mise run ci:join
+        shell: bash
+        env:
+          EXPECTED_PLATFORM: darwin-arm64
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: execute-query-ext-darwin-arm64
+          path: dist/darwin-arm64/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+
   publish:
     name: Publish GitHub Release and GHCR image
-    needs: build
+    needs: macos
     if: >-
       ${{ github.repository == 'apstndb/execute-query-ext' &&
       github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v0.') }}

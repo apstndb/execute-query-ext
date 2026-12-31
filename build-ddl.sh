@@ -16,14 +16,6 @@ fi
 source "$root/ci-cache.sh"
 dest="$root/bin/spanner_ddl_inspector"
 license="$root/.tmp/ddl-googlesql.LICENSE"
-cache="$root/.tmp/ci-cache/ddl"
-if cache_enabled && [[ ${EQEXT_DDL_HIT:-} == true && -s "$cache/inspector" && -s "$cache/LICENSE" ]] &&
-   (cd "$cache" && shasum -a 256 -c SHA256SUMS); then
-  echo "Reusing the cached DDL inspector and its GoogleSQL license"
-  install -m 755 "$cache/inspector" "$dest"
-  install -m 644 "$cache/LICENSE" "$license"
-  exit 0
-fi
 # Build in a project-owned package, inside the upstream visibility boundary.
 mkdir -p eqext
 install -m 644 "$root/ddl/BUILD.bazel" "$root/ddl/main.cc" eqext/
@@ -38,7 +30,7 @@ if [[ "$(uname -s)" == Linux ]]; then
 fi
 # The server .bazelrc selects Linux-only linker flags and tcmalloc.
 export USE_BAZEL_VERSION="$bazel" DO_NOT_TRACK=1
-bazelisk --ignore_all_rc_files --output_base="$root/.tmp/ddl-bazel" build "${flags[@]}" //eqext:spanner_ddl_inspector
+run_bazel ddl --ignore_all_rc_files --output_base="$root/.tmp/ddl-bazel" build "${flags[@]}" //eqext:spanner_ddl_inspector
 install -m 644 "$root/.tmp/ddl-bazel/external/googlesql+/LICENSE" "$license"
 install -m 755 bazel-bin/eqext/spanner_ddl_inspector "$dest.new"
 if [[ "$(uname -s)" == Darwin ]]; then
@@ -47,9 +39,3 @@ else
   strip --strip-unneeded "$dest.new"
 fi
 mv "$dest.new" "$dest"
-if cache_enabled; then
-  mkdir -p "$cache"
-  install -m 755 "$dest" "$cache/inspector"
-  install -m 644 "$license" "$cache/LICENSE"
-  (cd "$cache" && shasum -a 256 inspector LICENSE > SHA256SUMS)
-fi

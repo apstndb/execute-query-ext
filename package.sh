@@ -17,15 +17,19 @@ out="dist/$platform"
 mkdir -p "$stage" "$out"
 install -m 755 bin/execute_query_ext "$stage/execute_query_ext"
 install -m 755 bin/spanner_ddl_inspector "$stage/spanner_ddl_inspector"
-install -m 644 .tmp/emulator/LICENSE "$stage/LICENSE.emulator"
-install -m 644 .tmp/upstream/LICENSE "$stage/LICENSE.googlesql"
+if [[ ${EQEXT_PARTS:-} == true ]]; then
+  node ci-parts.cjs package "$stage"
+else
+  install -m 644 .tmp/emulator/LICENSE "$stage/LICENSE.emulator"
+  install -m 644 .tmp/upstream/LICENSE "$stage/LICENSE.googlesql"
+  node notices.cjs "$stage/THIRD_PARTY_NOTICES"
+  git -C .tmp/upstream rev-parse HEAD > "$stage/GOOGLESQL_COMMIT"
+  git -C .tmp/emulator rev-parse HEAD > "$stage/EMULATOR_COMMIT"
+fi
 install -m 644 LICENSE "$stage/LICENSE"
-node notices.cjs "$stage/THIRD_PARTY_NOTICES"
 mkdir -p "$stage/skills/execute-query-ext"
 install -m 644 skills/execute-query-ext/SKILL.md "$stage/skills/execute-query-ext/SKILL.md"
 "$stage/execute_query_ext" --version > "$stage/VERSION"
-git -C .tmp/upstream rev-parse HEAD > "$stage/GOOGLESQL_COMMIT"
-git -C .tmp/emulator rev-parse HEAD > "$stage/EMULATOR_COMMIT"
 archive="execute_query_ext-$platform.tar.gz"
 COPYFILE_DISABLE=1 tar -czf "$out/$archive" -C "$stage" execute_query_ext LICENSE LICENSE.googlesql \
   spanner_ddl_inspector LICENSE.emulator EMULATOR_COMMIT \

@@ -28,6 +28,9 @@ run = [
   "bash -n build.sh",
   "bash -n build-ddl.sh",
   "bash -n ci-cache.sh",
+  "bash -n ci-build.sh",
+  "node --check ci-parts.cjs",
+  "node --check build-log.cjs",
   "node --check cache-limit.cjs",
   "bash -n package.sh",
   "bash -n image.sh",
@@ -51,7 +54,24 @@ run = [{ task = "build:ddl" }, { task = "build:google" }]
 
 [tasks.test]
 depends = ["build"]
+run = [{ task = "ci:test-binaries" }]
+
+[tasks."ci:test-binaries"]
 run = ["node test.cjs", "node compare.cjs tokens.jsonl"]
+
+[tasks."ci:ddl"]
+run = "bash ci-build.sh ddl"
+
+[tasks."ci:google"]
+run = "bash ci-build.sh google"
+
+[tasks."ci:join"]
+depends = ["lint", "release:test", "cache:test"]
+env = { EQEXT_PARTS = "true" }
+run = ["node ci-parts.cjs assemble", { task = "ci:test-binaries" }, "bash package.sh"]
+
+[tasks."ci:linux"]
+run = [{ task = "ci:ddl" }, { task = "ci:google" }, { task = "ci:join" }, "bash image.sh"]
 
 [tasks.package]
 depends = ["test"]
@@ -67,7 +87,7 @@ description = "Check workflow and build a tested binary archive"
 depends = ["lint", "release:test", "cache:test", "package"]
 
 [tasks."cache:test"]
-run = "bash cache-test.sh"
+run = ["bash cache-test.sh", "node --test build-log.test.cjs"]
 
 [tasks.ci-linux]
 description = "Run the binary and image gates on a native Linux host"
