@@ -35,16 +35,28 @@ diff --git a/googlesql/tools/execute_query/execute_query.cc b/googlesql/tools/ex
 diff --git a/googlesql/tools/execute_query/execute_query_tool.cc b/googlesql/tools/execute_query/execute_query_tool.cc
 --- a/googlesql/tools/execute_query/execute_query_tool.cc
 +++ b/googlesql/tools/execute_query/execute_query_tool.cc
-@@ -121,3 +121,5 @@
+@@ -121,3 +121,6 @@
  ABSL_FLAG(bool, lexer_jsonl, false, "Print JSON Lines (lex-only CLI).");
++ABSL_FLAG(bool, lexer_ranges, false, "Omit token text, SQL and diagnostics from --lexer_jsonl.");
 +ABSL_FLAG(std::string, reserved_keywords, "ALL",
 +          "Reservable keywords: ALL or NONE, optionally followed by ,+NAME or ,-NAME.");
 
  ABSL_FLAG(std::vector<std::string>, mode, {"execute"},
-@@ -908,3 +910,5 @@
+@@ -859,2 +862,5 @@
+   const std::string mode = absl::GetFlag(FLAGS_output_mode);
++  if (absl::GetFlag(FLAGS_lexer_ranges) && !absl::GetFlag(FLAGS_lexer_jsonl)) {
++    return absl::InvalidArgumentError("--lexer_ranges requires --lexer_jsonl");
++  }
+   if (mode != "box" && (config.has_tool_mode(ToolMode::kDDLLex) ||
+@@ -908,3 +914,5 @@
    GOOGLESQL_RETURN_IF_ERROR(SetNameResolutionModeFromFlags(config));
 -  return SetLanguageFeaturesFromFlags(config);
 +  GOOGLESQL_RETURN_IF_ERROR(SetLanguageFeaturesFromFlags(config));
 +  return eqext::SetReservations(absl::GetFlag(FLAGS_reserved_keywords),
 +                                config.mutable_analyzer_options().mutable_language());
  }
+@@ -2558,3 +2566,3 @@
+     GOOGLESQL_RETURN_IF_ERROR(eqext::Inspect(sql, config.analyzer_options().language(),
+-        input, absl::GetFlag(FLAGS_lexer_stage), json, &results));
++        input, absl::GetFlag(FLAGS_lexer_stage), json, absl::GetFlag(FLAGS_lexer_ranges), &results));
+     for (const auto& result : results) {

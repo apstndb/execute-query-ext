@@ -19,7 +19,7 @@ struct Stage {
 
 // Layer errors are observations. Only invalid inspection options fail the call.
 absl::Status Inspect(absl::string_view sql, const googlesql::LanguageOptions& language,
-                     Input input, absl::string_view stages, bool json,
+                     Input input, absl::string_view stages, bool json, bool ranges,
                      std::vector<Stage>* results);
 absl::Status InspectDDL(absl::string_view sql, const std::string& stage, std::string* text);
 }  // namespace eqext

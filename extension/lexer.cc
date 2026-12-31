@@ -52,17 +52,21 @@ struct Dump {
   string_view sql;
   string_view stage;
   bool json;
+  bool ranges;
   std::ostringstream out;
 
   void Print(int start, int end, string_view kind, string_view bytes) {
-    const string image = absl::CEscape(bytes);
-    const string hex = absl::BytesToHexString(bytes);
     if (json) {
       out << "{\"stage\":" << Json(stage) << ",\"kind\":" << Json(kind)
-          << ",\"start\":" << start << ",\"end\":" << end
-          << ",\"image\":" << Json(image) << ",\"hex\":" << Json(hex) << "}\n";
+          << ",\"start\":" << start << ",\"end\":" << end;
+      if (!ranges) {
+        out << ",\"image\":" << Json(absl::CEscape(bytes))
+            << ",\"hex\":" << Json(absl::BytesToHexString(bytes));
+      }
+      out << "}\n";
     } else {
-      out << start << ':' << end << '\t' << kind << '\t' << image << '\t' << hex << '\n';
+      out << start << ':' << end << '\t' << kind << '\t' << absl::CEscape(bytes)
+          << '\t' << absl::BytesToHexString(bytes) << '\n';
     }
   }
 
@@ -107,13 +111,13 @@ struct Dump {
           return absl::InternalError("Unrecognized ParseToken kind");
         }
         Print(a, b, names[t.kind()], t.GetImage());
-      } else if (!t.IsEndOfInput()) {
+      } else if (!ranges && !t.IsEndOfInput()) {
         if (last >= 0 && a != last) image += ' ';
         image.append(t.GetImage());
         last = b;
       }
     }
-    if (stage == "image" && status.ok()) {
+    if (!ranges && stage == "image" && status.ok()) {
       if (json) out << "{\"stage\":\"image\",\"sql_escaped\":" << Json(absl::CEscape(image))
                     << ",\"hex\":" << Json(absl::BytesToHexString(image)) << "}\n";
       else out << absl::CEscape(image) << '\n';
@@ -207,7 +211,7 @@ string LanguageJson(googlesql::LanguageOptions language) {
 }
 
 absl::Status Inspect(string_view sql, const googlesql::LanguageOptions& language,
-                     Input input, string_view stages, bool json,
+                     Input input, string_view stages, bool json, bool ranges,
                      std::vector<Stage>* results) {
   std::vector<string_view> selected;
   if (stages == "all") selected.assign(std::begin(kStages), std::end(kStages));
@@ -215,11 +219,12 @@ absl::Status Inspect(string_view sql, const googlesql::LanguageOptions& language
   for (auto name : selected) {
     if (std::find(std::begin(kStages), std::end(kStages), name) == std::end(kStages))
       return absl::InvalidArgumentError("Invalid --lexer_stage: " + string(name));
-    Dump d{sql, name, json, {}};
+    Dump d{sql, name, json, ranges, {}};
     auto status = d.Run(language, input);
     if (json) {
-      d.out << "{\"stage\":" << Json(name) << ",\"ok\":" << (status.ok() ? "true" : "false")
-            << ",\"error\":" << Json(absl::CEscape(status.message())) << '}';
+      d.out << "{\"stage\":" << Json(name) << ",\"ok\":" << (status.ok() ? "true" : "false");
+      if (!ranges) d.out << ",\"error\":" << Json(absl::CEscape(status.message()));
+      d.out << '}';
     } else {
       d.out << (status.ok() ? "OK" : "ERROR: " + absl::CEscape(status.message()));
     }

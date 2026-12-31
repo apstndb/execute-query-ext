@@ -141,6 +141,18 @@ function cli() {
     invoke(['--reserved_keywords='+policy,'--show_language_options'],null,exe,false);
   }
   const big = layers('public,attached',overflow);
+  for (const input of ["SELECT 'demo_0123'", "SELECT 'demo_0123", "SELECT 1 AS demo_0123 )"]) {
+    const full = layers('all',input);
+    const r = cp.spawnSync(exe,['--mode=lex','--lexer_jsonl','--lexer_ranges','-'],
+      {input,encoding:'utf8',timeout:30000});
+    assert.ifError(r.error);
+    assert.equal(r.status,0);
+    assert.equal(r.stderr,'');
+    assert.doesNotMatch(r.stdout,/demo_0123|64656d6f5f30313233/i);
+    assert.deepEqual(r.stdout.trim().split('\n').map(s=>JSON.parse(s)),
+      full.filter(x=>!('sql_escaped' in x)).map(({image,hex,error,...row})=>row));
+  }
+  invoke(['--mode=lex','--lexer_ranges',query],null,exe,false);
   assert.equal(big.find(x=>x.stage==='public' && 'ok' in x).ok,false);
   assert.equal(big.at(-1).ok,true);
   const adjacent = layers('image','SELECT 123.abc/**/+ 1');
