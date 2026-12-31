@@ -163,6 +163,17 @@ test('first preview and published notes agree apart from the OCI digest', () => 
   assert.throws(()=>preview('preview',ref+'.0'));
 });
 
+test('first regular release after previews includes highlights and native requirements', () => {
+  const ref='v0.'+base+'.0', calls=[];
+  simulate(calls,{'gh api --paginate':ref+'-rc.2\tfalse','regctl tag ls':ref.slice(1)+'-rc.2'},ref);
+  assert(!calls.some(c=>c.id===generate));
+  const {notes}=calls.find(c=>c.id==='gh release create');
+  assert(!notes.includes('prerelease = true'));
+  for (const text of ['11 lexer stages','macOS 15.5','glibc 2.38','GLIBCXX_3.4.32']) {
+    assert(notes.includes(text),text);
+  }
+});
+
 test('pre-releases leave both latest pointers untouched', () => {
   for (const suffix of ['-alpha.1','-beta.1','-rc.10']) {
     const ref=tag+suffix, calls=[];

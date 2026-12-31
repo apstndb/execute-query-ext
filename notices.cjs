@@ -29,6 +29,9 @@ if (process.argv[3] !== 'google') sections.push(
   fs.readFileSync('.tmp/emulator/THIRD_PARTY_NOTICES.txt','utf8'),
   'GoogleSQL dependency of the Emulator (separate from the CLI)\n' +
   fs.readFileSync('.tmp/ddl-googlesql.LICENSE','utf8'),
+  // The generated DDL parser includes C++ support code from JavaCC templates.
+  'JavaCC 7.0.13 (https://github.com/javacc/javacc/blob/javacc-7.0.13/LICENSE)\n' +
+  fs.readFileSync(path.join(__dirname, 'ddl/LICENSE.javacc'),'utf8'),
 );
 if (process.argv[3] !== 'ddl') {
   sections.push(

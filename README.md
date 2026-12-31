@@ -29,6 +29,7 @@ mise skills sync --dir .agents/skills  # optional
 - The [packslip backend](https://mise.jdx.dev/dev-tools/backends/packslip.html) verifies the Sigstore release signature and archive checksums before installing `execute_query_ext` and `spanner_ddl_inspector` together.
 - `mise skills sync` links active tool skills, including [execute-query-ext](skills/execute-query-ext/SKILL.md). Re-run it after changing versions, and do not add a separate skill pin.
 - Release archives target `darwin-arm64` (macOS arm64), `linux-amd64`, and `linux-arm64`. The macOS executable is not notarized with an Apple Developer ID; the packslip signature authenticates the release archive.
+- Check the release notes for native runtime requirements. If your Linux host lacks the required libraries, use the container. For Spanner DDL inspection with a read-only root filesystem, mount a writable tmpfs at `/tmp`.
 
 ## Build from source
 

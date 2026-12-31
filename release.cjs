@@ -61,6 +61,10 @@ function notes({prerelease, version, target}, changes, digest) {
     '',
     '## Installation',
     '',
+    'The macOS arm64 binaries target macOS 15.5 or later. Both Linux architectures require glibc 2.38 or later. ' +
+    'The Linux DDL helper also needs `libgcc_s.so.1` and `libstdc++.so.6` with `GLIBCXX_3.4.32`. ' +
+    'Use the container if your Linux host lacks these libraries.',
+    '',
     '```toml',
     '# mise.toml',
     '[tools]',
