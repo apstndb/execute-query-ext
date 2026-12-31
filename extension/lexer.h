@@ -25,5 +25,6 @@ struct Stage {
 absl::Status Inspect(absl::string_view sql, const googlesql::LanguageOptions& language,
                      Input input, absl::string_view stages, bool json, bool ranges,
                      std::vector<Stage>* results);
-absl::Status InspectDDL(absl::string_view sql, const std::string& stage, std::string* text);
+absl::Status InspectDDL(absl::string_view sql, const std::string& stage, std::string* text,
+                        bool summary = false);
 }  // namespace eqext

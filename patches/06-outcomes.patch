@@ -1,0 +1,130 @@
+diff --git a/googlesql/tools/execute_query/execute_query_tool.h b/googlesql/tools/execute_query/execute_query_tool.h
+--- a/googlesql/tools/execute_query/execute_query_tool.h
++++ b/googlesql/tools/execute_query/execute_query_tool.h
+@@ -380,3 +380,4 @@
+ ABSL_DECLARE_FLAG(bool, lexer_ranges);
++ABSL_DECLARE_FLAG(bool, inspection_jsonl);
+
+ // Exposed for tests only
+diff --git a/googlesql/tools/execute_query/execute_query_tool.cc b/googlesql/tools/execute_query/execute_query_tool.cc
+--- a/googlesql/tools/execute_query/execute_query_tool.cc
++++ b/googlesql/tools/execute_query/execute_query_tool.cc
+@@ -122,2 +122,3 @@
+ ABSL_FLAG(bool, lexer_ranges, false, "Omit token text, SQL and diagnostics from --lexer_jsonl.");
++ABSL_FLAG(bool, inspection_jsonl, false, "Emit parse and Emulator DDL outcomes as JSON Lines.");
+ ABSL_FLAG(std::string, reserved_keywords, "ALL",
+@@ -1184,3 +1185,7 @@
+     // public interface, thus, we can only return the string.
+-    GOOGLESQL_RETURN_IF_ERROR(writer.parsed(root->DebugString()));
++    const auto& span = root->GetParseLocationRange();
++    if (!writer.parsed_root(root->GetNodeKindString(), span.start().GetByteOffset(),
++                            span.end().GetByteOffset())) {
++      GOOGLESQL_RETURN_IF_ERROR(writer.parsed(root->DebugString()));
++    }
+   }
+@@ -2618,3 +2623,6 @@
+       status.ErasePayload(kErrorMessageModeUrl);
++      if (absl::GetFlag(FLAGS_inspection_jsonl) && !absl::IsInvalidArgument(status)) {
++        return status;
++      }
+
+       // If we have a new `parse_resume_location`, we can continue with the
+diff --git a/googlesql/tools/execute_query/execute_query_writer.h b/googlesql/tools/execute_query/execute_query_writer.h
+--- a/googlesql/tools/execute_query/execute_query_writer.h
++++ b/googlesql/tools/execute_query/execute_query_writer.h
+@@ -55,4 +55,6 @@
+   virtual absl::Status parsed(absl::string_view parse_debug_string) {
+     return WriteOperationString("parsed", parse_debug_string);
+   }
++  // Return true to consume root metadata instead of the debug string.
++  virtual bool parsed_root(absl::string_view, int, int) { return false; }
+   // Note: This is being abused in some cases to send text directly as output.
+diff --git a/googlesql/tools/execute_query/execute_query.cc b/googlesql/tools/execute_query/execute_query.cc
+--- a/googlesql/tools/execute_query/execute_query.cc
++++ b/googlesql/tools/execute_query/execute_query.cc
+@@ -61,4 +61,70 @@
+ namespace googlesql {
+ namespace {
+
++// Keep the same splitter and recovery as ordinary --mode=parse. Never infer
++// success from the exit code: recovered errors are delivered to FlushStatement.
++class OutcomeWriter final : public ExecuteQueryWriter {
++ public:
++  absl::Status log(absl::string_view) override { return absl::OkStatus(); }
++  absl::Status StartStatement(bool first) override {
++    if (!first) ++statement_;
++    return absl::OkStatus();
++  }
++  bool parsed_root(absl::string_view kind, int start, int end) override {
++    std::cout << "{\"stage\":\"parse\",\"statement\":" << statement_
++              << ",\"kind\":\"" << kind << "\",\"start\":" << start
++              << ",\"end\":" << end << "}\n";
++    return true;
++  }
++  void FlushStatement(bool, std::string error) override {
++    if (!error.empty()) Reject();
++  }
++  void Reject() {
++    rejected_ = true;
++    std::cout << "{\"stage\":\"parse\",\"statement\":" << statement_
++              << ",\"error\":\"rejected\"}\n";
++  }
++  bool rejected() const { return rejected_; }
++
++ private:
++  int statement_ = 1;
++  bool rejected_ = false;
++};
++
++absl::Status InspectOutcomes(absl::string_view sql, ExecuteQueryConfig& config) {
++  using Mode = ExecuteQueryConfig::ToolMode;
++  for (auto mode : config.tool_modes()) {
++    if (mode != Mode::kParse && mode != Mode::kDDLLex &&
++        mode != Mode::kDDLParse && mode != Mode::kDDLProto) {
++      return absl::InvalidArgumentError("--inspection_jsonl requires parse or DDL modes");
++    }
++  }
++  for (auto mode : {Mode::kDDLLex, Mode::kDDLParse, Mode::kDDLProto}) {
++    if (!config.has_tool_mode(mode)) continue;
++    const std::string name(ExecuteQueryConfig::tool_mode_name(mode));
++    std::string result;
++    auto status = eqext::InspectDDL(sql, name, &result, true);
++    if (!status.ok()) {
++      std::cout << "{\"stage\":\"" << name << "\",\"error\":\"interrupted\"}\n";
++      return status;
++    }
++    std::cout << result << '\n';
++  }
++  if (config.has_tool_mode(Mode::kParse)) {
++    config.set_tool_modes({Mode::kParse});
++    OutcomeWriter writer;
++    auto status = ExecuteQuery(sql, config, writer);
++    if (absl::IsInvalidArgument(status)) {
++      writer.Reject();
++    } else if (!status.ok()) {
++      std::cout << "{\"stage\":\"parse\",\"error\":\"interrupted\"}\n";
++      return status;
++    }
++    std::cout << "{\"stage\":\"parse\",\"ok\":"
++              << (writer.rejected() ? "false" : "true") << "}\n";
++  }
++  std::cout.flush();
++  return std::cout ? absl::OkStatus() : absl::InternalError("Cannot write outcomes");
++}
++
+ absl::Status RunTool(const std::vector<std::string>& args) {
+@@ -70,2 +136,8 @@
+   const bool has_args = !args.empty();
++  const bool summary = absl::GetFlag(FLAGS_inspection_jsonl);
++  if (summary && (has_web || absl::GetFlag(FLAGS_lexer_jsonl) ||
++                  absl::GetFlag(FLAGS_show_language_options) ||
++                  absl::GetFlag(FLAGS_output_mode) != "box")) {
++    return absl::InvalidArgumentError("Incompatible --inspection_jsonl flags");
++  }
+   if (has_web && absl::GetFlag(FLAGS_lexer_ranges)) {
+@@ -131,4 +203,5 @@
+   }
++  if (summary) return InspectOutcomes(sql, config);
+
+   return ExecuteQuery(sql, config, *writer);
+ }

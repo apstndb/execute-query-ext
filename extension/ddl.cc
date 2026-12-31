@@ -13,6 +13,8 @@
 #include <memory>
 #include <string>
 
+#include "googlesql/public/json_value.h"
+
 extern char** environ;
 
 namespace eqext {
@@ -41,7 +43,8 @@ struct SpawnFiles {
 };
 }  // namespace
 
-absl::Status InspectDDL(absl::string_view sql, const std::string& stage, std::string* text) {
+absl::Status InspectDDL(absl::string_view sql, const std::string& stage, std::string* text,
+                        bool summary) {
   if (sql.size() > 1024 * 1024) {
     return absl::InvalidArgumentError("DDL inspection supports at most 1 MiB");
   }
@@ -61,7 +64,8 @@ absl::Status InspectDDL(absl::string_view sql, const std::string& stage, std::st
   }
   std::string path = InspectorPath();
   std::string mode = stage;
-  char* args[] = {path.data(), mode.data(), nullptr};
+  char flag[] = "--summary";
+  char* args[] = {path.data(), mode.data(), summary ? flag : nullptr, nullptr};
   pid_t pid;
   if (path.empty() || posix_spawn(&pid, path.c_str(), &files.actions, nullptr, args, environ)) {
     return absl::FailedPreconditionError(
@@ -89,6 +93,19 @@ absl::Status InspectDDL(absl::string_view sql, const std::string& stage, std::st
   // is a valid inspection result, not a failure of the helper.
   if (text->back() != '\n') return absl::InternalError("Incomplete DDL trace");
   text->pop_back();
+  if (summary) {
+    auto value = googlesql::JSONValue::ParseJSONString(*text);
+    if (value.ok() && value->GetConstRef().IsObject()) {
+      auto obj = value->GetConstRef();
+      auto name = obj.GetMemberIfExists("stage");
+      auto ok = obj.GetMemberIfExists("ok");
+      if (name && name->IsString() && name->GetStringRef() == stage && ok && ok->IsBoolean()) {
+        *text = obj.ToString();
+        return absl::OkStatus();
+      }
+    }
+    return absl::InternalError("Invalid DDL outcome");
+  }
   const auto last = text->rfind('\n');
   const absl::string_view result(*text);
   const auto status_line = last == std::string::npos ? result : result.substr(last + 1);

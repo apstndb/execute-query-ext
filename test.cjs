@@ -69,6 +69,11 @@ function inspectorFailures(simple) {
     fs.copyFileSync(exe,isolated,fs.constants.COPYFILE_FICLONE);
     fs.writeFileSync(path.join(dir,'spanner_ddl_inspector'),'#!/bin/sh\necho partial\n',{mode:0o755});
     assert.match(invoke(['--mode='+ddl[2],'DROP TABLE T'],null,isolated,false),/Missing DDL trace status/);
+    const failed = cp.spawnSync(isolated,['--mode='+ddl[2],'--inspection_jsonl','DROP TABLE T'],
+      {encoding:'utf8',timeout:15000});
+    assert.ifError(failed.error);
+    assert.equal(failed.status,1);
+    assert.deepEqual(JSON.parse(failed.stdout),{stage:ddl[2],error:'interrupted'});
   } finally { fs.rmSync(dir,{recursive:true,force:true}); }
 }
 function cli() {
@@ -78,6 +83,27 @@ function cli() {
   assert.equal(invoke(['--version']).trim(), versionBanner(version));
   const inspect = (sql, modes=ddl) => invoke(['--mode='+modes.join(','),'-'],sql);
   const simple = inspect('DROP TABLE T');
+  const outcomes = (sql,stages=['parse'],extra=[]) =>
+    invoke(['--mode='+stages.join(','),'--inspection_jsonl',...extra,'-'],sql)
+      .trim().split('\n').map(s=>JSON.parse(s));
+  const root = {stage:'parse',statement:1,kind:'QueryStatement',start:0,end:8};
+  const rejected = {stage:'parse',statement:2,error:'rejected'};
+  assert.deepEqual(outcomes('SELECT 1; SELECT ; SELECT 2'),[root,rejected,
+    {...root,statement:3,start:19,end:27},{stage:'parse',ok:false}]);
+  assert.deepEqual(outcomes('SELECT 1; SELECT ;'),[root,rejected,{stage:'parse',ok:false}]);
+  assert.deepEqual(outcomes(overflow),[{...rejected,statement:1},{stage:'parse',ok:false}]);
+  assert.deepEqual(outcomes('1',['parse'],['--sql_mode=expression']),
+    [{...root,kind:'IntLiteral',end:1},{stage:'parse',ok:true}]);
+  assert.deepEqual(outcomes('SELECT 1; SELECT 2',['parse'],['--sql_mode=script'])
+    .map(r=>r.kind ?? r.ok),['Script',true]);
+  const tree = {stage:ddl[1],ok:true,kind:'ddl_statement',start:0,end:create.length};
+  const lexed = {stage:ddl[0],ok:true};
+  const protoError = {stage:ddl[2],ok:false,error:'rejected'};
+  assert.deepEqual(outcomes(create,ddl),[lexed,tree,protoError]);
+  assert.deepEqual(outcomes('DROP TABLE T;',ddl),[lexed,{...protoError,stage:ddl[1]},protoError]);
+  assert.deepEqual(outcomes('DROP TABLE T',ddl),[lexed,{...tree,end:12},{stage:ddl[2],ok:true}]);
+  invoke(['--mode=parse,execute','--inspection_jsonl',query],null,exe,false);
+  invoke(['--mode=parse','--inspection_jsonl','--web'],null,exe,false);
   inspectorFailures(simple);
   // A short trace fits in the output buffer. A failed final flush must
   // still fail the helper, even though parsing succeeded.

@@ -47,10 +47,22 @@ void Tree(SimpleNode* node, int level, int input_size) {
   }
 }
 
-void Inspect(const std::string& mode, const std::string& sql) {
+void Outcome(const std::string& mode, bool ok, SimpleNode* root = nullptr, int end = 0) {
+  std::cout << "{\"stage\":\"" << mode << "\",\"ok\":" << (ok ? "true" : "false");
+  if (!ok) std::cout << ",\"error\":\"rejected\"";
+  // Only generated grammar names, never SQL text, are emitted here.
+  if (root) {
+    std::cout << ",\"kind\":\"" << jjtNodeName[root->getId()] << "\",\"start\":"
+              << root->absolute_begin_column() << ",\"end\":" << end;
+  }
+  std::cout << "}\n";
+}
+
+void Inspect(const std::string& mode, const std::string& sql, bool summary) {
   if (mode == "spanner_ddl_proto") {
     DDLStatement result;
     auto status = ParseDDLStatement(sql, &result);
+    if (summary) return Outcome(mode, status.ok());
     if (!status.ok()) {
       std::cout << "ERROR: " << absl::CEscape(status.message()) << '\n';
       return;
@@ -64,6 +76,7 @@ void Inspect(const std::string& mode, const std::string& sql) {
     return;
   }
   if (sql.empty()) {
+    if (summary) return Outcome(mode, false);
     std::cout << "ERROR: Empty DDL statement\n";
     return;
   }
@@ -73,6 +86,7 @@ void Inspect(const std::string& mode, const std::string& sql) {
     for (;;) {
       std::unique_ptr<Token> token(tokens.getNextToken());
       if (token->kind == _EOF) break;
+      if (summary) continue;
       const int begin = token->absolute_begin_offset();
       std::cout << begin << ':' << begin + token->length() << '\t'
                 << tokenImage[token->kind] << '\t' << absl::CEscape(token->image)
@@ -82,6 +96,7 @@ void Inspect(const std::string& mode, const std::string& sql) {
     DDLParser parser(&tokens);
     parser.setErrorHandler(new Errors);  // Owned by JavaCC.
     SimpleNode* root = parser.ParseDDL();
+    if (summary) return Outcome(mode, root != nullptr, root, sql.size());
     if (!root) {
       // Use the emulator's diagnostic, but never run the proto visitor on
       // a successful parse here: it can reject a syntactically valid tree.
@@ -92,12 +107,14 @@ void Inspect(const std::string& mode, const std::string& sql) {
     }
     Tree(root, 0, sql.size());
   }
+  if (summary) return Outcome(mode, true);
   std::cout << "OK\n";
 }
 }  // namespace
 
 int main(int argc, char** argv) {
-  if (argc != 2) return 2;
+  const bool summary = argc == 3 && std::string(argv[2]) == "--summary";
+  if (argc != 2 && !summary) return 2;
   // An ignored or blocked SIGALRM can survive exec. Restore the limits'
   // signals here, without changing the caller's signal state.
   sigset_t signals;
@@ -119,7 +136,7 @@ int main(int argc, char** argv) {
   if (mode != "spanner_ddl_lex" && mode != "spanner_ddl_parse" &&
       mode != "spanner_ddl_proto") return 2;
   std::string sql(std::istreambuf_iterator<char>(std::cin), {});
-  Inspect(mode, sql);
+  Inspect(mode, sql, summary);
   // Check for write errors that surface only on the final flush.
   std::cout.flush();
   return std::cout.good() && !std::ferror(stdout) ? 0 : 1;
