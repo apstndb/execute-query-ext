@@ -72,6 +72,10 @@ From the repository root after building:
 bin/execute_query_ext --mode=lex 'SELECT 123.abc'
 bin/execute_query_ext --mode=lex,parse,analyze,execute --lexer_stage=raw,attached 'SELECT 123.abc'
 bin/execute_query_ext --mode=lex --lexer_jsonl --sql_file=sample.sql
+bin/execute_query_ext --show_language_options --enabled_language_features=NONE --reserved_keywords=NONE,+QUALIFY
+printf '%s\n' '{"id":"one","sql_base64":"U0VMRUNUIDE="}' | \
+  bin/execute_query_ext --mode=lex --lexer_jsonl --lexer_ranges --input_format=jsonl --lexer_stage=public -
+bin/execute_query_ext --mode=parse --inspection_jsonl 'SELECT 1; SELECT ;'
 bin/execute_query_ext --mode=lex --lexer_stage=public,attached 'SELECT 18446744073709551616'
 bin/execute_query_ext --web --port=8080
 ```
@@ -83,6 +87,11 @@ bin/execute_query_ext --web --port=8080
 | `--mode=lex` | `execute` if omitted | Inspect the full input before statement splitting. Alone, it does not analyze or execute SQL; combine modes (such as `--mode=lex,parse`) to run the ordinary CLI afterward. |
 | `--lexer_stage=raw,attached` | `all` | Run independent probes in the given order. Use exact comma-separated names without spaces, or `all` alone. Does not select `--mode=lex` on its own. |
 | `--lexer_jsonl` | off | Emit CLI JSON Lines. Requires `--mode=lex` alone; leave `--output_mode=box` for all lexer modes, including JSON Lines. |
+| `--lexer_ranges` | off | With `--lexer_jsonl`, omit images, hex, reconstructed SQL and diagnostics. Kinds and lengths remain visible; `image` emits only status. |
+| `--input_format=jsonl` | `sql` | With `--mode=lex --lexer_jsonl -`, send one object per line (128 KiB max): string `id` (256 bytes max), padded standard `sql_base64` (64 KiB decoded max). |
+| `--reserved_keywords` | `ALL` | Start with `ALL` or `NONE`, then apply comma-separated overrides such as `-QUALIFY,+ALIGN` to reservable keywords independently of feature flags. |
+| `--show_language_options` | off | Print effective GoogleSQL features and reserved optional keywords as JSON without SQL input. |
+| `--inspection_jsonl` | off | CLI only, default box writer, `parse` and/or Spanner DDL modes. Does not execute SQL. |
 | `--sql_mode` | `query` | Select the direct parser for `attached`: `query` (default; one SQL statement), `expression`, or `script` (multi-statement script). Does not turn standalone token probes into parsers. |
 
 ### Where the probes sit in GoogleSQL
@@ -160,6 +169,11 @@ Select stages with `--lexer_stage=<list>` (comma-separated, default `all`):
 - **Web UI (`--web`):** Open http://127.0.0.1:8080/, select **Lexer** or any **Spanner DDL** modes, and clear **Execute** for inspection only. The server binds to `127.0.0.1` by default (`EQEXT_LISTEN_ALL=1` restores upstream all-interface binding; the server is unauthenticated local tooling). Highlight.js assets are bundled offline in the binary with no CDN requests.
 
 See [DESIGN.md](DESIGN.md) for the workspace injection and patch boundary.
+
+### CLI record boundaries
+
+- `--input_format=jsonl`: `begin` and `end` events carry the one-based `frame` and echoed `id`. Stage rows in between use request-relative byte offsets. Invalid frames emit just `end` with `error: "invalid_request"` and a null ID if unavailable. IDs are visible even with `--lexer_ranges`.
+- `--inspection_jsonl`: `parse` emits one-based `statement` records with root `kind`, `start`, `end` or `error: "rejected"`, then an aggregate `ok`. Each DDL mode emits its own `ok` record; successful DDL parsing includes the root span. Lexing to EOF does not imply syntax acceptance. Treat `interrupted`, a missing terminal record or a nonzero exit as an incomplete run.
 
 ## Releases
 
