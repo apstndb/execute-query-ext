@@ -53,9 +53,10 @@ struct Dump {
   string_view stage;
   bool json;
   bool ranges;
-  std::ostringstream out;
+  std::ostream& out;
 
   void Print(int start, int end, string_view kind, string_view bytes) {
+    if (!out) return;
     if (json) {
       out << "{\"stage\":" << Json(stage) << ",\"kind\":" << Json(kind)
           << ",\"start\":" << start << ",\"end\":" << end;
@@ -211,7 +212,7 @@ string LanguageJson(googlesql::LanguageOptions language) {
 }
 
 absl::Status Inspect(string_view sql, const googlesql::LanguageOptions& language,
-                     Input input, string_view stages, bool json, bool ranges,
+                     Input input, string_view stages, std::ostream* json_out, bool ranges,
                      std::vector<Stage>* results) {
   std::vector<string_view> selected;
   if (stages == "all") selected.assign(std::begin(kStages), std::end(kStages));
@@ -219,16 +220,23 @@ absl::Status Inspect(string_view sql, const googlesql::LanguageOptions& language
   for (auto name : selected) {
     if (std::find(std::begin(kStages), std::end(kStages), name) == std::end(kStages))
       return absl::InvalidArgumentError("Invalid --lexer_stage: " + string(name));
-    Dump d{sql, name, json, ranges, {}};
+  }
+  for (auto name : selected) {
+    std::ostringstream text;
+    Dump d{sql, name, json_out != nullptr, ranges, json_out ? *json_out : text};
     auto status = d.Run(language, input);
-    if (json) {
+    if (json_out) {
+      if (!*json_out) return absl::InternalError("Cannot write lexer JSON Lines");
       d.out << "{\"stage\":" << Json(name) << ",\"ok\":" << (status.ok() ? "true" : "false");
       if (!ranges) d.out << ",\"error\":" << Json(absl::CEscape(status.message()));
-      d.out << '}';
+      d.out << "}\n";
     } else {
-      d.out << (status.ok() ? "OK" : "ERROR: " + absl::CEscape(status.message()));
+      text << (status.ok() ? "OK" : "ERROR: " + absl::CEscape(status.message()));
+      results->push_back({string(name), text.str()});
     }
-    results->push_back({string(name), d.out.str()});
+  }
+  if (json_out && !json_out->flush()) {
+    return absl::InternalError("Cannot write lexer JSON Lines");
   }
   return absl::OkStatus();
 }

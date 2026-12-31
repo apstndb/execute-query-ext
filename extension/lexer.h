@@ -21,9 +21,10 @@ struct Stage {
   std::string text;
 };
 
-// Layer errors are observations. Only invalid inspection options fail the call.
+// A non-null stream receives JSON Lines directly. Only text traces are retained
+// in results. Layer errors are observations, not failures of the inspection.
 absl::Status Inspect(absl::string_view sql, const googlesql::LanguageOptions& language,
-                     Input input, absl::string_view stages, bool json, bool ranges,
+                     Input input, absl::string_view stages, std::ostream* json_out, bool ranges,
                      std::vector<Stage>* results);
 absl::Status InspectDDL(absl::string_view sql, const std::string& stage, std::string* text,
                         bool summary = false);

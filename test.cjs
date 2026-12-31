@@ -113,6 +113,11 @@ function cli() {
       {input:'DROP TABLE T',stdio:['pipe',readOnly,'pipe'],timeout:15000});
     assert.ifError(r.error);
     assert.equal(r.status,1);
+    const stream = cp.spawnSync(exe,['--mode=lex','--lexer_jsonl','--lexer_stage=raw',query],
+      {stdio:['ignore',readOnly,'pipe'],timeout:15000});
+    assert.ifError(stream.error);
+    assert.equal(stream.status,1);
+    assert.match(stream.stderr.toString(),/Cannot write lexer JSON Lines/);
   } finally { fs.closeSync(readOnly); }
   assert.match(simple,/ddl_statement \[0:12\)/);
   assert.match(simple,/drop_table \{\s+table_name: "T"/);
@@ -179,6 +184,19 @@ function cli() {
       full.filter(x=>!('sql_escaped' in x)).map(({image,hex,error,...row})=>row));
   }
   invoke(['--mode=lex','--lexer_ranges',query],null,exe,false);
+  // Reject the entire stage list before emitting any tokens.
+  const badStage = cp.spawnSync(exe,['--mode=lex','--lexer_jsonl','--lexer_stage=raw,bogus',query],
+    {encoding:'utf8',timeout:15000});
+  assert.ifError(badStage.error);
+  assert.equal(badStage.status,1);
+  assert.equal(badStage.stdout,'');
+  assert.match(badStage.stderr,/Invalid --lexer_stage/);
+  // Lexer rejection is data: keep preceding tokens and the terminal status.
+  assert.deepEqual(layers('raw',"SELECT 'broken",['--lexer_ranges']),[
+    {stage:'raw',kind:'KW_SELECT',start:0,end:6},
+    {stage:'raw',kind:'INVALID_TOKEN',start:7,end:14},
+    {stage:'raw',ok:false},
+  ]);
   const batch = ['--mode=lex','--lexer_jsonl','--input_format=jsonl'];
   const frame = (id,sql)=>JSON.stringify({id,sql_base64:Buffer.from(sql).toString('base64')});
   const samples = ['', 'SELECT \0',Buffer.from([0xe3,0x81]),"SELECT 'open",query];

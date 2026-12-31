@@ -76,10 +76,17 @@ diff --git a/googlesql/tools/execute_query/execute_query_tool.cc b/googlesql/too
 +  return eqext::SetReservations(absl::GetFlag(FLAGS_reserved_keywords),
 +                                config.mutable_analyzer_options().mutable_language());
  }
-@@ -2558,3 +2566,3 @@
-     GOOGLESQL_RETURN_IF_ERROR(eqext::Inspect(sql, config.analyzer_options().language(),
+@@ -2557,4 +2565,9 @@
+     std::vector<eqext::Stage> results;
+-    GOOGLESQL_RETURN_IF_ERROR(eqext::Inspect(sql, config.analyzer_options().language(),
 -        input, absl::GetFlag(FLAGS_lexer_stage), json, &results));
-+        input, absl::GetFlag(FLAGS_lexer_stage), json, absl::GetFlag(FLAGS_lexer_ranges), &results));
++    auto* json_out = json ? writer.lexer_json_stream() : nullptr;
++    if (json && !json_out) {
++      return absl::InvalidArgumentError("--lexer_jsonl requires a stream writer");
++    }
++    GOOGLESQL_RETURN_IF_ERROR(eqext::Inspect(sql, config.analyzer_options().language(),
++        input, absl::GetFlag(FLAGS_lexer_stage), json_out,
++        absl::GetFlag(FLAGS_lexer_ranges), &results));
      for (const auto& result : results) {
 diff --git a/googlesql/tools/execute_query/execute_query_tool.h b/googlesql/tools/execute_query/execute_query_tool.h
 --- a/googlesql/tools/execute_query/execute_query_tool.h
@@ -89,3 +96,18 @@ diff --git a/googlesql/tools/execute_query/execute_query_tool.h b/googlesql/tool
 +ABSL_DECLARE_FLAG(bool, lexer_ranges);
 
  // Exposed for tests only
+diff --git a/googlesql/tools/execute_query/execute_query_writer.h b/googlesql/tools/execute_query/execute_query_writer.h
+--- a/googlesql/tools/execute_query/execute_query_writer.h
++++ b/googlesql/tools/execute_query/execute_query_writer.h
+@@ -41,3 +41,6 @@
+   }
+
++  // JSON Lines can be written as tokens arrive, without a per-stage string.
++  virtual std::ostream* lexer_json_stream() { return nullptr; }
++
+   virtual absl::Status lexed(absl::string_view stage, absl::string_view text,
+@@ -143,3 +146,4 @@
+   ExecuteQueryStreamWriter& operator=(const ExecuteQueryStreamWriter&) = delete;
+
++  std::ostream* lexer_json_stream() override { return &stream_; }
+   absl::Status resolved(const ResolvedNode& ast) override;
