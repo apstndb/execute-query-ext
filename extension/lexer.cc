@@ -161,6 +161,51 @@ struct Dump {
 };
 }  // namespace
 
+absl::Status SetReservations(string_view policy, googlesql::LanguageOptions* language) {
+  const std::vector<string_view> parts = absl::StrSplit(policy, ',');
+  if (parts.empty() || (parts[0] != "ALL" && parts[0] != "NONE")) {
+    return absl::InvalidArgumentError("--reserved_keywords must start with ALL or NONE");
+  }
+  language->EnableAllReservableKeywords(parts[0] == "ALL");
+  for (size_t i = 1; i < parts.size(); ++i) {
+    const auto part = parts[i];
+    if (part.size() < 2 || (part.front() != '+' && part.front() != '-')) {
+      return absl::InvalidArgumentError("Expected +NAME or -NAME in --reserved_keywords");
+    }
+    auto status = language->EnableReservableKeyword(part.substr(1), part.front() == '+');
+    if (!status.ok()) return status;
+  }
+  return absl::OkStatus();
+}
+
+string LanguageJson(googlesql::LanguageOptions language) {
+  // ExecuteQuery applies this implication just before inspecting the input.
+  if (language.LanguageFeatureEnabled(googlesql::FEATURE_PIPES)) {
+    language.EnableLanguageFeature(googlesql::FEATURE_STATEMENT_WITH_PIPE_OPERATORS);
+  }
+  std::vector<string_view> reserved;
+  for (const auto& name : language.GetReservableKeywords()) {
+    if (language.IsReservedKeyword(name)) reserved.push_back(name);
+  }
+  std::sort(reserved.begin(), reserved.end());
+  std::ostringstream out;
+  out << "{\"reserved_keywords\":[";
+  for (size_t i = 0; i < reserved.size(); ++i) {
+    if (i) out << ',';
+    out << Json(reserved[i]);
+  }
+  out << "],\"enabled_language_features\":[";
+  const auto features = language.GetEnabledLanguageFeaturesAsString();
+  bool first = true;
+  for (string_view name : absl::StrSplit(features, ", ", absl::SkipEmpty())) {
+    if (!first) out << ',';
+    out << Json(name);
+    first = false;
+  }
+  out << "]}";
+  return out.str();
+}
+
 absl::Status Inspect(string_view sql, const googlesql::LanguageOptions& language,
                      Input input, string_view stages, bool json,
                      std::vector<Stage>* results) {

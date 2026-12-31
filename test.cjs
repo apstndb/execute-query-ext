@@ -117,6 +117,29 @@ function cli() {
                /\[public\][\s\S]+QueryStatement[\s\S]+1/);
   const layers = (stages,sql,extra=[]) => invoke(['--mode=lex','--lexer_jsonl',
     '--lexer_stage='+stages,...extra,'-'],sql).trim().split('\n').map(s=>JSON.parse(s));
+  const none = '--enabled_language_features=NONE';
+  const keywords = ['QUALIFY','GRAPH_TABLE','MATCH_RECOGNIZE','ALIGN'];
+  for (const policy of ['NONE','ALL']) {
+    const flags = [none,'--reserved_keywords='+policy];
+    const tokens = layers('tokenizer,statement',keywords.join(' '),flags);
+    for (const stage of ['tokenizer','statement']) {
+      const rows = tokens.filter(r=>r.stage===stage && r.kind?.startsWith('KW_'));
+      assert.deepEqual(rows.map(r=>r.kind),keywords.map(k=>
+        'KW_'+k+(policy==='ALL'?'_RESERVED':'_NONRESERVED')));
+    }
+    assert.equal(layers('attached','SELECT QUALIFY',flags).at(-1).ok,policy==='NONE');
+  }
+  const options = (...flags)=>JSON.parse(invoke(['--show_language_options',...flags]));
+  const defaults = options(none);
+  assert.deepEqual(defaults.reserved_keywords,[...keywords,'PER'].sort());
+  assert.deepEqual(defaults.enabled_language_features,[]);
+  assert.deepEqual(options(none,'--reserved_keywords=NONE,+ALIGN,+QUALIFY,-ALIGN')
+    .reserved_keywords,['QUALIFY']);
+  const pipes = options(none+',+PIPES').enabled_language_features;
+  assert(pipes.includes('FEATURE_PIPES') && pipes.includes('FEATURE_STATEMENT_WITH_PIPE_OPERATORS'));
+  for (const policy of ['SOME','ALL,','NONE,QUALIFY','ALL,-SELECT']) {
+    invoke(['--reserved_keywords='+policy,'--show_language_options'],null,exe,false);
+  }
   const big = layers('public,attached',overflow);
   assert.equal(big.find(x=>x.stage==='public' && 'ok' in x).ok,false);
   assert.equal(big.at(-1).ok,true);

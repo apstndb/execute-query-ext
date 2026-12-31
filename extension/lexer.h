@@ -8,6 +8,9 @@
 #include "googlesql/public/language_options.h"
 
 namespace eqext {
+absl::Status SetReservations(absl::string_view policy, googlesql::LanguageOptions* language);
+std::string LanguageJson(googlesql::LanguageOptions language);
+
 enum class Input { Statement, Expression, Script };
 struct Stage {
   std::string name;

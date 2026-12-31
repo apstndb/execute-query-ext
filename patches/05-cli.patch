@@ -1,0 +1,50 @@
+diff --git a/googlesql/tools/execute_query/BUILD b/googlesql/tools/execute_query/BUILD
+--- a/googlesql/tools/execute_query/BUILD
++++ b/googlesql/tools/execute_query/BUILD
+@@ -133,3 +133,4 @@
+         ":execute_query_web",
+         ":execute_query_writer",
++        "@eqext//:lexer",
+         ":homedir",
+diff --git a/googlesql/tools/execute_query/execute_query.cc b/googlesql/tools/execute_query/execute_query.cc
+--- a/googlesql/tools/execute_query/execute_query.cc
++++ b/googlesql/tools/execute_query/execute_query.cc
+@@ -29,2 +29,3 @@
+ #include "googlesql/base/logging.h"
++#include "eqext/lexer.h"
+ #include "googlesql/tools/execute_query/execute_query_tool.h"
+@@ -55,3 +56,5 @@
+ ABSL_FLAG(std::string, sql_file, "", "File to read SQL from.");
++ABSL_FLAG(bool, show_language_options, false,
++          "Print effective GoogleSQL features and reservable keywords as JSON, without SQL.");
+
+ namespace googlesql {
+@@ -66,3 +69,12 @@
+   const bool has_args = !args.empty();
++  if (absl::GetFlag(FLAGS_show_language_options)) {
++    if (has_web || has_sql_file || has_args) {
++      return absl::InvalidArgumentError("--show_language_options does not accept input");
++    }
++    ExecuteQueryConfig config;
++    GOOGLESQL_RETURN_IF_ERROR(InitializeExecuteQueryConfig(config));
++    std::cout << eqext::LanguageJson(config.analyzer_options().language()) << '\n';
++    return absl::OkStatus();
++  }
+
+   int input_modes_selected = (has_interactive ? 1 : 0) + (has_web ? 1 : 0) +
+diff --git a/googlesql/tools/execute_query/execute_query_tool.cc b/googlesql/tools/execute_query/execute_query_tool.cc
+--- a/googlesql/tools/execute_query/execute_query_tool.cc
++++ b/googlesql/tools/execute_query/execute_query_tool.cc
+@@ -121,3 +121,5 @@
+ ABSL_FLAG(bool, lexer_jsonl, false, "Print JSON Lines (lex-only CLI).");
++ABSL_FLAG(std::string, reserved_keywords, "ALL",
++          "Reservable keywords: ALL or NONE, optionally followed by ,+NAME or ,-NAME.");
+
+ ABSL_FLAG(std::vector<std::string>, mode, {"execute"},
+@@ -908,3 +910,5 @@
+   GOOGLESQL_RETURN_IF_ERROR(SetNameResolutionModeFromFlags(config));
+-  return SetLanguageFeaturesFromFlags(config);
++  GOOGLESQL_RETURN_IF_ERROR(SetLanguageFeaturesFromFlags(config));
++  return eqext::SetReservations(absl::GetFlag(FLAGS_reserved_keywords),
++                                config.mutable_analyzer_options().mutable_language());
+ }
