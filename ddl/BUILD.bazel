@@ -1,0 +1,14 @@
+load("@rules_cc//cc:cc_binary.bzl", "cc_binary")
+
+cc_binary(
+    name = "spanner_ddl_inspector",
+    srcs = ["main.cc"],
+    copts = ["-funsigned-char"],
+    deps = [
+        "//backend/schema/parser:ddl_parser",
+        "//backend/schema/parser:javacc_ddl_parser",
+        "//backend/schema/ddl:operations_cc_proto",
+        "@com_google_absl//absl/strings",
+        "@com_google_protobuf//:protobuf",
+    ],
+)

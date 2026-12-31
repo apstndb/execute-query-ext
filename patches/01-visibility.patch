@@ -1,0 +1,48 @@
+diff --git a/googlesql/parser/BUILD b/googlesql/parser/BUILD
+index a494574..27d061a 100644
+--- a/googlesql/parser/BUILD
++++ b/googlesql/parser/BUILD
+@@ -206,6 +206,7 @@ tm_syntax(
+ 
+ cc_library(
+     name = "tm_lexer",
++    visibility = ["//googlesql/base:googlesql_implementation", "@eqext//:__pkg__"],
+     srcs = [
+         "tm_lexer.cc",
+     ],
+@@ -377,6 +378,7 @@ py_proto_library(
+ 
+ cc_library(
+     name = "parser",
++    visibility = ["//googlesql/base:googlesql_implementation", "@eqext//:__pkg__"],
+     srcs = [
+         "ast_node_internal.h",
+         "parser.cc",
+@@ -513,6 +515,7 @@ cc_library(
+ 
+ cc_library(
+     name = "tokenizer",
++    visibility = ["//googlesql/base:googlesql_implementation", "@eqext//:__pkg__"],
+     srcs = [
+         "tokenizer.cc",
+     ],
+@@ -547,6 +550,7 @@ cc_test(
+ 
+ cc_library(
+     name = "lookahead_transformer",
++    visibility = ["//googlesql/base:googlesql_implementation", "@eqext//:__pkg__"],
+     srcs = ["lookahead_transformer.cc"],
+     hdrs = [
+         "lookahead_transformer.h",
+diff --git a/googlesql/parser/macros/BUILD b/googlesql/parser/macros/BUILD
+index 5ac38bf..92c56a9 100644
+--- a/googlesql/parser/macros/BUILD
++++ b/googlesql/parser/macros/BUILD
+@@ -99,6 +99,7 @@ cc_library(
+     srcs = ["token_provider.cc"],
+     hdrs = ["token_provider.h"],
+     visibility = [
++        "@eqext//:__pkg__",
+         "//googlesql/parser:__pkg__",
+         "//googlesql/public:__pkg__",
+         "//googlesql/tools/execute_query:__pkg__",

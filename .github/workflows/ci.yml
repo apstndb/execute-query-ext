@@ -1,0 +1,150 @@
+name: CI
+on:
+  pull_request:
+  push:
+    branches: [main]
+    tags: ['v0.*']
+  workflow_dispatch:
+    inputs:
+      disable_cache:
+        description: Build without restoring or saving CI caches
+        type: boolean
+        default: false
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-24.04
+            platform: linux-amd64
+            task: ci-linux
+          - runner: ubuntu-24.04-arm
+            platform: linux-arm64
+            task: ci-linux
+          - runner: macos-15
+            platform: darwin-arm64
+            task: ci
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 300
+    env:
+      EQEXT_CACHE: ${{ github.ref_type != 'tag' && !inputs.disable_cache }}
+      SAVE_CACHE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    steps:
+      # GoogleSQL unpacks LLVM after the Emulator build has populated its own Bazel tree.
+      - name: Free space for both Bazel workspaces
+        if: ${{ runner.os == 'Linux' && runner.environment == 'github-hosted' }}
+        shell: bash
+        run: |
+          df -h .
+          sudo rm -rf -- /usr/local/lib/android/sdk /usr/share/dotnet /usr/local/.ghcup
+          df -h .
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5
+        with:
+          version: 2026.12.21
+          cache: false
+      - name: Identify hosted toolchain
+        id: toolchain
+        if: ${{ env.EQEXT_CACHE == 'true' }}
+        shell: bash
+        run: echo "id=$ImageOS-$ImageVersion" >> "$GITHUB_OUTPUT"
+      - name: Restore DDL inspector
+        if: ${{ github.ref_type != 'tag' && !inputs.disable_cache }}
+        id: ddl
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tmp/ci-cache/ddl
+          key: ddl-fastbuild-${{ matrix.platform }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('emulator.txt', 'ddl/**', 'build-ddl.sh', 'ci-cache.sh', 'mise.lock') }}
+      # Bazel validates individual actions against their inputs, including local patches.
+      - name: Restore Bazel actions and downloads
+        if: ${{ github.ref_type != 'tag' && !inputs.disable_cache }}
+        id: bazel
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .tmp/ci-cache/disk
+            .tmp/ci-cache/repo/content_addressable
+          key: bazel-fastbuild-${{ matrix.platform }}-${{ steps.toolchain.outputs.id }}-${{ hashFiles('upstream.txt', 'emulator.txt', 'build.sh', 'ci-cache.sh', 'mise.lock') }}
+      - name: Run CI
+        shell: bash
+        run: |
+          # rules_android probes ANDROID_HOME even for C++ targets. The SDK was removed above.
+          unset ANDROID_HOME ANDROID_SDK_ROOT
+          mise run "$TASK"
+        env:
+          TASK: ${{ matrix.task }}
+          EQEXT_DDL_HIT: ${{ steps.ddl.outputs.cache-hit }}
+          JOBS: '2'
+          EXPECTED_PLATFORM: ${{ matrix.platform }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: execute-query-ext-${{ matrix.platform }}
+          path: dist/${{ matrix.platform }}/
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 7
+      - name: Save DDL inspector
+        if: ${{ env.SAVE_CACHE == 'true' && steps.ddl.outputs.cache-hit != 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .tmp/ci-cache/ddl
+          key: ${{ steps.ddl.outputs.cache-primary-key }}
+      - name: Limit Bazel cache upload
+        id: limit
+        if: ${{ env.SAVE_CACHE == 'true' && steps.bazel.outputs.cache-hit != 'true' }}
+        shell: bash
+        run: mise run ci:cache-limit
+      - name: Save Bazel actions and downloads
+        if: ${{ steps.limit.outputs.save == 'true' }}
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .tmp/ci-cache/disk
+            .tmp/ci-cache/repo/content_addressable
+          key: ${{ steps.bazel.outputs.cache-primary-key }}
+
+  publish:
+    name: Publish GitHub Release and GHCR image
+    needs: build
+    if: >-
+      ${{ github.repository == 'apstndb/execute-query-ext' &&
+      github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v0.') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    concurrency:
+      group: execute-query-ext-publish
+      cancel-in-progress: false
+    permissions:
+      contents: write # Create the release and attach verified archives.
+      packages: write # Publish the multi-platform image to GHCR.
+      id-token: write # Sign the packslip bundle in the tag job only.
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - uses: jdx/mise-action@52c224d3fd1306f28093070a2459b5ad26d3fcf7 # v5
+        with:
+          version: 2026.12.21
+          cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          pattern: execute-query-ext-*
+          path: artifacts
+          digest-mismatch: error
+      - name: Publish verified artifacts
+        shell: bash
+        run: mise run release:publish
+        env:
+          GH_TOKEN: ${{ github.token }}

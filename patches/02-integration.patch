@@ -1,0 +1,321 @@
+diff --git a/googlesql/parser/BUILD b/googlesql/parser/BUILD
+index 27d061a..15d7d03 100644
+--- a/googlesql/parser/BUILD
++++ b/googlesql/parser/BUILD
+@@ -286,6 +286,7 @@ cc_library(
+         "textmapper_lexer_adapter.h",
+     ],
+     deps = [
++        "@eqext//:observer",
+         ":token",
+         ":token_stream",
+         ":token_with_location",
+diff --git a/googlesql/parser/textmapper_lexer_adapter.cc b/googlesql/parser/textmapper_lexer_adapter.cc
+index 9c0154a..bdfc886 100644
+--- a/googlesql/parser/textmapper_lexer_adapter.cc
++++ b/googlesql/parser/textmapper_lexer_adapter.cc
+@@ -18,6 +18,8 @@
+ 
+ #include <utility>
+ 
++#include "eqext/lex_observer.h"
++
+ #include "googlesql/parser/tm_token.h"
+ #include "googlesql/parser/token_stream.h"
+ #include "absl/base/attributes.h"
+@@ -38,6 +40,11 @@ TextMapperLexerAdapter::TextMapperLexerAdapter(TokenStream* input)
+     return Token::INVALID_TOKEN;
+   }
+   last_token_ = std::move(*status_or_token);
++  if (const auto* observer = eqext::Observer::active) {
++    observer->sink(observer->data, last_token_.location.start().GetByteOffset(),
++                   last_token_.location.end().GetByteOffset(),
++                   static_cast<int>(last_token_.kind));
++  }
+   return last_token_.kind;
+ }
+ 
+diff --git a/googlesql/tools/execute_query/BUILD b/googlesql/tools/execute_query/BUILD
+index f6fcedb..6294842 100644
+--- a/googlesql/tools/execute_query/BUILD
++++ b/googlesql/tools/execute_query/BUILD
+@@ -392,6 +392,7 @@ cc_library(
+     hdrs = ["execute_query_tool.h"],
+     visibility = ["//visibility:public"],
+     deps = [
++        "@eqext//:lexer",
+         ":execute_query_proto_writer",
+         ":execute_query_writer",
+         ":selectable_catalog",
+diff --git a/googlesql/tools/execute_query/execute_query.cc b/googlesql/tools/execute_query/execute_query.cc
+--- a/googlesql/tools/execute_query/execute_query.cc
++++ b/googlesql/tools/execute_query/execute_query.cc
+@@ -81,3 +81,6 @@
+   if (has_web) {
++    if (absl::GetFlag(FLAGS_lexer_jsonl)) {
++      return absl::InvalidArgumentError("--lexer_jsonl cannot be used with --web");
++    }
+     return RunExecuteQueryWebServer(absl::GetFlag(FLAGS_port));
+   }
+diff --git a/googlesql/tools/execute_query/execute_query_tool.cc b/googlesql/tools/execute_query/execute_query_tool.cc
+index 89712a8..5d932fb 100644
+--- a/googlesql/tools/execute_query/execute_query_tool.cc
++++ b/googlesql/tools/execute_query/execute_query_tool.cc
+@@ -16,6 +16,8 @@
+ 
+ #include "googlesql/tools/execute_query/execute_query_tool.h"
+ 
++#include "eqext/lexer.h"
++
+ #include <algorithm>
+ #include <array>
+ #include <cstddef>
+@@ -113,8 +115,14 @@ ABSL_FLAG(std::string, product_mode, "internal",
+           "\n     'internal': supports protos, DOUBLE, signed ints, etc. "
+           "\n     'external': mode used in Cloud engines");
+ 
++ABSL_FLAG(std::string, lexer_stage, "all",
++          "Comma-separated: raw,stream,provider,tokenizer,statement,"
++          "standalone_provider,keep,public,public_comments,image,attached.");
++ABSL_FLAG(bool, lexer_jsonl, false, "Print JSON Lines (lex-only CLI).");
++
+ ABSL_FLAG(std::vector<std::string>, mode, {"execute"},
+           "The comma-separated tool modes to use. Valid values are:"
++          "\n     'lex'     inspect tokenization before statement splitting"
+           "\n     'parse'   parse the parser AST"
+           "\n     'unparse'  parse, then dump as sql"
+           "\n     'analyze'  print the resolved AST"
+@@ -505,6 +513,7 @@ std::optional<ToolMode> ExecuteQueryConfig::parse_tool_mode(
+     absl::string_view mode) {
+   static const auto* kToolModeMap =
+       new absl::flat_hash_map<absl::string_view, ToolMode>({
++          {"lex", ToolMode::kLex},
+           {"parse", ToolMode::kParse},
+           {"parser", ToolMode::kParse},
+           {"unparse", ToolMode::kUnparse},
+@@ -534,6 +543,7 @@ std::optional<ToolMode> ExecuteQueryConfig::parse_tool_mode(
+ absl::string_view ExecuteQueryConfig::tool_mode_name(ToolMode tool_mode) {
+   static const auto* kToolModeNames =
+       new absl::flat_hash_map<ToolMode, absl::string_view>({
++          {ToolMode::kLex, "lex"},
+           {ToolMode::kParse, "parse"},
+           {ToolMode::kUnparse, "unparse"},
+           {ToolMode::kResolve, "analyze"},
+@@ -838,6 +848,13 @@ absl::Status AddTablesFromFlags(ExecuteQueryConfig& config) {
+ absl::StatusOr<std::unique_ptr<ExecuteQueryWriter>> MakeWriterFromFlags(
+     const ExecuteQueryConfig& config, std::ostream& output) {
+   const std::string mode = absl::GetFlag(FLAGS_output_mode);
++  if (config.has_tool_mode(ToolMode::kLex) && mode != "box") {
++    return absl::InvalidArgumentError(
++        "Use --mode=lex --lexer_jsonl for token data, not --output_mode=" + mode);
++  }
++  if (absl::GetFlag(FLAGS_lexer_jsonl) && !config.has_tool_mode(ToolMode::kLex)) {
++    return absl::InvalidArgumentError("--lexer_jsonl requires --mode=lex alone");
++  }
+ 
+   if (mode.empty()) {
+     return googlesql_base::InvalidArgumentErrorBuilder() << "Must specify --output_mode";
+@@ -2513,6 +2530,24 @@ absl::Status ExecuteQuery(absl::string_view sql, ExecuteQueryConfig& config,
+         FEATURE_STATEMENT_WITH_PIPE_OPERATORS);
+   }
+ 
++  if (config.has_tool_mode(ToolMode::kLex)) {
++    const bool only_lex = config.tool_modes().size() == 1;
++    const bool json = absl::GetFlag(FLAGS_lexer_jsonl);
++    if (json && !only_lex) {
++      return absl::InvalidArgumentError("--lexer_jsonl requires --mode=lex alone");
++    }
++    auto input = config.sql_mode() == SqlMode::kExpression ? eqext::Input::Expression
++                 : config.sql_mode() == SqlMode::kScript ? eqext::Input::Script
++                                                         : eqext::Input::Statement;
++    std::vector<eqext::Stage> results;
++    GOOGLESQL_RETURN_IF_ERROR(eqext::Inspect(sql, config.analyzer_options().language(),
++        input, absl::GetFlag(FLAGS_lexer_stage), json, &results));
++    for (const auto& result : results) {
++      GOOGLESQL_RETURN_IF_ERROR(writer.lexed(result.name, result.text, json));
++    }
++    if (only_lex) return absl::OkStatus();
++  }
++
+   if (config.tool_modes().contains(ToolMode::kResolve)) {
+     InternalAnalyzerOptions::SetDebugRewriteStepCallback(
+         config.mutable_analyzer_options(),
+diff --git a/googlesql/tools/execute_query/execute_query_tool.h b/googlesql/tools/execute_query/execute_query_tool.h
+--- a/googlesql/tools/execute_query/execute_query_tool.h
++++ b/googlesql/tools/execute_query/execute_query_tool.h
+@@ -64,6 +64,7 @@ class ExecuteQueryConfig {
+   ExecuteQueryConfig& operator=(const ExecuteQueryConfig&) = delete;
+ 
+   enum class ToolMode {
++    kLex,
+     // Parse the query, and print a debug string of the parsed AST.
+     kParse,
+ 
+@@ -373,4 +374,6 @@
+ }  // namespace googlesql
+ 
++ABSL_DECLARE_FLAG(bool, lexer_jsonl);
++
+ // Exposed for tests only
+ ABSL_DECLARE_FLAG(std::vector<std::string>, mode);
+diff --git a/googlesql/tools/execute_query/execute_query_web.cc b/googlesql/tools/execute_query/execute_query_web.cc
+index a6f25f9..0c3257a 100644
+--- a/googlesql/tools/execute_query/execute_query_web.cc
++++ b/googlesql/tools/execute_query/execute_query_web.cc
+@@ -18,6 +18,7 @@
+ 
+ #include <cstdint>
+ #include <cstdio>
++#include <cstdlib>
+ #include <memory>
+ #include <string>
+ #include <vector>
+@@ -153,6 +154,11 @@ constexpr char kBanner[] = R"txt(
+ 
+ )txt";
+ 
++bool ListenAll() {
++  const char* flag = std::getenv("EQEXT_LISTEN_ALL");
++  return flag != nullptr && std::string(flag) == "1";
++}
++
+ class WebServer : public ExecuteQueryWebServerInterface {
+  public:
+   WebServer() = default;
+@@ -160,10 +166,9 @@ class WebServer : public ExecuteQueryWebServerInterface {
+ 
+   bool Start(int32_t port) override {
+     mg_init_library(0);
+-    // Using +<port> as the listening port allows it to bind to both IPV4 and
+-    // IPV6 addresses.
++    // Use loopback for the extension unless the caller opts into upstream binding.
+     std::vector<std::string> options = {"listening_ports",
+-                                        absl::StrCat("+", port)};
++        absl::StrCat(ListenAll() ? "+" : "127.0.0.1:", port)};
+     CivetCallbacks callbacks;
+     callbacks.log_message = CivetLogMessage;
+     civet_server_ = std::make_unique<CivetServer>(options, &callbacks);
+@@ -206,7 +211,7 @@ absl::Status RunExecuteQueryWebServer(int32_t port) {
+     return absl::InternalError("Failed to start web server.");
+   }
+ 
+-  std::string hostname = GetHostname();
++  std::string hostname = ListenAll() ? GetHostname() : "127.0.0.1";
+   std::printf(kBanner, hostname.c_str(), port);
+   server->Wait();
+   server->Stop();
+diff --git a/googlesql/tools/execute_query/execute_query_web_writer.h b/googlesql/tools/execute_query/execute_query_web_writer.h
+index 166b6bf..f6b7b28 100644
+--- a/googlesql/tools/execute_query/execute_query_web_writer.h
++++ b/googlesql/tools/execute_query/execute_query_web_writer.h
+@@ -54,6 +54,15 @@ class ExecuteQueryWebWriter : public ExecuteQueryWriter {
+     return absl::OkStatus();
+   }
+ 
++  absl::Status lexed(absl::string_view stage, absl::string_view text,
++                     bool /*json*/) override {
++    template_params_["has_lexer"] = true;
++    lexer_stages_.emplace_back(mstch::map{
++        {"stage", std::string(stage)}, {"trace", std::string(text)}});
++    template_params_["lexer_stages"] = mstch::array(lexer_stages_);
++    return absl::OkStatus();
++  }
++
+   absl::Status log(absl::string_view message) override {
+     absl::StrAppend(&log_messages_, message, "\n");
+     current_statement_params_["result_log"] = std::string(log_messages_);
+@@ -121,6 +130,7 @@ class ExecuteQueryWebWriter : public ExecuteQueryWriter {
+ 
+   mstch::map &template_params_;
+   mstch::map current_statement_params_;
++  mstch::array lexer_stages_;
+   mstch::array statement_params_array_;
+   std::vector<mstch::map> current_rewrites_;
+   std::string log_messages_;
+diff --git a/googlesql/tools/execute_query/execute_query_writer.h b/googlesql/tools/execute_query/execute_query_writer.h
+index 39d6001..71fd89e 100644
+--- a/googlesql/tools/execute_query/execute_query_writer.h
++++ b/googlesql/tools/execute_query/execute_query_writer.h
+@@ -40,6 +40,12 @@ class ExecuteQueryWriter {
+     return absl::OkStatus();
+   }
+ 
++  virtual absl::Status lexed(absl::string_view stage, absl::string_view text,
++                             bool json) {
++    if (json) return log(text);
++    return log("[" + std::string(stage) + "]\n" + std::string(text));
++  }
++
+   // Write textual logging messages. A newline will be added on the end.
+   // This can be called multiple times for the same statement.
+   virtual absl::Status log(absl::string_view message) {
+diff --git a/googlesql/tools/execute_query/web/page_body.html b/googlesql/tools/execute_query/web/page_body.html
+index 5f4841d..4be4d0f 100644
+--- a/googlesql/tools/execute_query/web/page_body.html
++++ b/googlesql/tools/execute_query/web/page_body.html
+@@ -63,6 +63,11 @@
+             <div>
+               <fieldset>
+                 <legend>Mode</legend>
++                <span class="mode-option">
++                  <input type="checkbox" name="mode" value="lex" id="mode-lex"
++                    {{#mode_lex}}checked{{/mode_lex}}>
++                  <label for="mode-lex">Lexer</label>
++                </span>
+                 <span class="mode-option">
+                   <input type="checkbox" name="mode" value="execute" id="mode-execute"
+                     {{#mode_execute}}checked{{/mode_execute}}>
+@@ -190,6 +195,20 @@
+       <div id="splitter" class="splitter" title="Drag to resize panels"></div>
+ 
+       <div class="right-section" id="statements">
++        {{#has_lexer}}
++        <section class="lexer-results" aria-label="Lexer">
++          <h3>Lexer</h3>
++          <p>Byte range [start:end) · kind · escaped image · hex</p>
++          <div class="lexer-grid">
++            {{#lexer_stages}}
++            <details open>
++              <summary>{{stage}}</summary>
++              <pre dir="ltr">{{trace}}</pre>
++            </details>
++            {{/lexer_stages}}
++          </div>
++        </section>
++        {{/has_lexer}}
+         {{#statements}}
+         <div class="result">
+           {{#show_statement_text}}
+diff --git a/googlesql/tools/execute_query/web/style.css b/googlesql/tools/execute_query/web/style.css
+index b160e3b..46ade3e 100644
+--- a/googlesql/tools/execute_query/web/style.css
++++ b/googlesql/tools/execute_query/web/style.css
+@@ -804,6 +804,28 @@ h3.statement {
+   color: #fff;
+ }
+ 
++.lexer-grid {
++  display: grid;
++  grid-template-columns: repeat(auto-fit, minmax(min(100%, 32rem), 1fr));
++  gap: 0.75rem;
++}
++.lexer-grid details {
++  min-width: 0;
++  padding: 0.75rem;
++  border: 1px solid var(--splitter-bg);
++  border-radius: 6px;
++}
++.lexer-grid summary {
++  font-weight: 600;
++  cursor: pointer;
++}
++.lexer-grid pre {
++  overflow: auto;
++  max-height: 24rem;
++  font-size: 0.85rem;
++  tab-size: 10;
++  white-space: pre;
++}
+ pre.output {
+   background-color: #fafafa;
+   border: 1px dashed #aaa;

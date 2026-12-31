@@ -1,0 +1,29 @@
+load("@rules_cc//cc:cc_library.bzl", "cc_library")
+
+cc_library(
+    name = "observer",
+    hdrs = ["lex_observer.h"],
+    include_prefix = "eqext",
+    visibility = ["@//googlesql/parser:__pkg__"],
+)
+
+cc_library(
+    name = "lexer",
+    srcs = ["ddl.cc", "lexer.cc"],
+    hdrs = ["lexer.h"],
+    include_prefix = "eqext",
+    visibility = ["@//googlesql/tools/execute_query:__pkg__"],
+    deps = [
+        ":observer",
+        "@//googlesql/parser:lookahead_transformer",
+        "@//googlesql/parser:parser",
+        "@//googlesql/parser:tm_lexer",
+        "@//googlesql/parser:tokenizer",
+        "@//googlesql/parser/macros:token_provider",
+        "@//googlesql/public:language_options",
+        "@//googlesql/public:parse_helpers",
+        "@//googlesql/public:parse_resume_location",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/strings",
+    ],
+)

@@ -1,0 +1,140 @@
+diff --git a/googlesql/tools/execute_query/execute_query.cc b/googlesql/tools/execute_query/execute_query.cc
+--- a/googlesql/tools/execute_query/execute_query.cc
++++ b/googlesql/tools/execute_query/execute_query.cc
+@@ -18,5 +18,6 @@
+ // sources. Also serves as a demo of the PreparedQuery API.
+ 
++#include <csignal>
+ #include <cstdint>
+ #include <iostream>
+ #include <iterator>
+@@ -119,3 +120,9 @@
+ int main(int argc, char* argv[]) {
++  // An inherited SIG_IGN would discard the DDL helper's exit status on Linux.
++  // Set the default disposition once, before starting any Web server threads.
++  if (std::signal(SIGCHLD, SIG_DFL) == SIG_ERR) {
++    std::cerr << "Cannot reset SIGCHLD\n";
++    return 1;
++  }
+   const char kUsage[] =
+       "Usage: execute_query { "
+diff --git a/googlesql/tools/execute_query/execute_query_tool.h b/googlesql/tools/execute_query/execute_query_tool.h
+--- a/googlesql/tools/execute_query/execute_query_tool.h
++++ b/googlesql/tools/execute_query/execute_query_tool.h
+@@ -65,5 +65,8 @@
+ 
+   enum class ToolMode {
+-    kLex,
++    kLex,
++    kDDLLex,
++    kDDLParse,
++    kDDLProto,
+     // Parse the query, and print a debug string of the parsed AST.
+     kParse,
+diff --git a/googlesql/tools/execute_query/execute_query_tool.cc b/googlesql/tools/execute_query/execute_query_tool.cc
+--- a/googlesql/tools/execute_query/execute_query_tool.cc
++++ b/googlesql/tools/execute_query/execute_query_tool.cc
+@@ -123,5 +123,8 @@
+ ABSL_FLAG(std::vector<std::string>, mode, {"execute"},
+           "The comma-separated tool modes to use. Valid values are:"
+-          "\n     'lex'     inspect tokenization before statement splitting"
++          "\n     'lex'     inspect tokenization before statement splitting"
++          "\n     'spanner_ddl_lex'   print Emulator DDL tokens"
++          "\n     'spanner_ddl_parse' print the Emulator DDL syntax tree"
++          "\n     'spanner_ddl_proto' print the Emulator DDLStatement proto"
+           "\n     'parse'   parse the parser AST"
+           "\n     'unparse'  parse, then dump as sql"
+@@ -514,5 +517,8 @@
+   static const auto* kToolModeMap =
+       new absl::flat_hash_map<absl::string_view, ToolMode>({
+-          {"lex", ToolMode::kLex},
++          {"lex", ToolMode::kLex},
++          {"spanner_ddl_lex", ToolMode::kDDLLex},
++          {"spanner_ddl_parse", ToolMode::kDDLParse},
++          {"spanner_ddl_proto", ToolMode::kDDLProto},
+           {"parse", ToolMode::kParse},
+           {"parser", ToolMode::kParse},
+@@ -544,5 +550,8 @@
+   static const auto* kToolModeNames =
+       new absl::flat_hash_map<ToolMode, absl::string_view>({
+-          {ToolMode::kLex, "lex"},
++          {ToolMode::kLex, "lex"},
++          {ToolMode::kDDLLex, "spanner_ddl_lex"},
++          {ToolMode::kDDLParse, "spanner_ddl_parse"},
++          {ToolMode::kDDLProto, "spanner_ddl_proto"},
+           {ToolMode::kParse, "parse"},
+           {ToolMode::kUnparse, "unparse"},
+@@ -849,5 +858,10 @@
+     const ExecuteQueryConfig& config, std::ostream& output) {
+   const std::string mode = absl::GetFlag(FLAGS_output_mode);
+-  if (config.has_tool_mode(ToolMode::kLex) && mode != "box") {
++  if (mode != "box" && (config.has_tool_mode(ToolMode::kDDLLex) ||
++                        config.has_tool_mode(ToolMode::kDDLParse) ||
++                        config.has_tool_mode(ToolMode::kDDLProto))) {
++    return absl::InvalidArgumentError("Spanner DDL inspection requires --output_mode=box");
++  }
++  if (config.has_tool_mode(ToolMode::kLex) && mode != "box") {
+     return absl::InvalidArgumentError(
+         "Use --mode=lex --lexer_jsonl for token data, not --output_mode=" + mode);
+@@ -2531,5 +2545,6 @@
+   }
+ 
+-  if (config.has_tool_mode(ToolMode::kLex)) {
++  size_t inspected = 0;
++  if (config.has_tool_mode(ToolMode::kLex)) {
+     const bool only_lex = config.tool_modes().size() == 1;
+     const bool json = absl::GetFlag(FLAGS_lexer_jsonl);
+@@ -2546,6 +2561,15 @@
+       GOOGLESQL_RETURN_IF_ERROR(writer.lexed(result.name, result.text, json));
+     }
+-    if (only_lex) return absl::OkStatus();
+-  }
++    ++inspected;
++  }
++  for (auto mode : {ToolMode::kDDLLex, ToolMode::kDDLParse, ToolMode::kDDLProto}) {
++    if (!config.has_tool_mode(mode)) continue;
++    const std::string name(ExecuteQueryConfig::tool_mode_name(mode));
++    std::string trace;
++    GOOGLESQL_RETURN_IF_ERROR(eqext::InspectDDL(sql, name, &trace));
++    GOOGLESQL_RETURN_IF_ERROR(writer.lexed(name, trace, false));
++    ++inspected;
++  }
++  if (inspected && inspected == config.tool_modes().size()) return absl::OkStatus();
+ 
+   if (config.tool_modes().contains(ToolMode::kResolve)) {
+diff --git a/googlesql/tools/execute_query/web/page_body.html b/googlesql/tools/execute_query/web/page_body.html
+--- a/googlesql/tools/execute_query/web/page_body.html
++++ b/googlesql/tools/execute_query/web/page_body.html
+@@ -63,5 +63,20 @@
+             <div>
+               <fieldset>
+-                <legend>Mode</legend>
++                <legend>Mode</legend>
++                <span class="mode-option">
++                  <input type="checkbox" name="mode" value="spanner_ddl_lex" id="mode-ddl-lex"
++                    {{#mode_spanner_ddl_lex}}checked{{/mode_spanner_ddl_lex}}>
++                  <label for="mode-ddl-lex">Spanner DDL tokens</label>
++                </span>
++                <span class="mode-option">
++                  <input type="checkbox" name="mode" value="spanner_ddl_parse" id="mode-ddl-parse"
++                    {{#mode_spanner_ddl_parse}}checked{{/mode_spanner_ddl_parse}}>
++                  <label for="mode-ddl-parse">Spanner DDL tree</label>
++                </span>
++                <span class="mode-option">
++                  <input type="checkbox" name="mode" value="spanner_ddl_proto" id="mode-ddl-proto"
++                    {{#mode_spanner_ddl_proto}}checked{{/mode_spanner_ddl_proto}}>
++                  <label for="mode-ddl-proto">Spanner DDL proto</label>
++                </span>
+                 <span class="mode-option">
+                   <input type="checkbox" name="mode" value="lex" id="mode-lex"
+@@ -198,6 +213,7 @@
+         {{#has_lexer}}
+-        <section class="lexer-results" aria-label="Lexer">
+-          <h3>Lexer</h3>
+-          <p>Byte range [start:end) · kind · escaped image · hex</p>
++        <section class="lexer-results" aria-labelledby="inspection-title">
++          <h3 id="inspection-title">Inspection</h3>
++          <p>Tokens: byte range [start:end) · kind · escaped image · hex</p>
++          <p>Spanner DDL uses the Emulator, not a live service. One statement per inspection.</p>
+           <div class="lexer-grid">
+             {{#lexer_stages}}

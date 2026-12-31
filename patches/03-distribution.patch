@@ -1,0 +1,55 @@
+diff --git a/googlesql/tools/execute_query/BUILD b/googlesql/tools/execute_query/BUILD
+--- a/googlesql/tools/execute_query/BUILD
++++ b/googlesql/tools/execute_query/BUILD
+@@ -125,4 +125,5 @@
+     name = "execute_query",
+     srcs = [
+         "execute_query.cc",
++        "ext_version.h",
+     ],
+diff --git a/googlesql/tools/execute_query/execute_query.cc b/googlesql/tools/execute_query/execute_query.cc
+--- a/googlesql/tools/execute_query/execute_query.cc
++++ b/googlesql/tools/execute_query/execute_query.cc
+@@ -27,6 +27,7 @@
+ #include "googlesql/base/logging.h"
+ #include "googlesql/tools/execute_query/execute_query_tool.h"
+ #include "googlesql/tools/execute_query/execute_query_web.h"
++#include "googlesql/tools/execute_query/ext_version.h"
+ #include "googlesql/tools/execute_query/execute_query_writer.h"
+ #include "absl/flags/flag.h"
+ #include "absl/functional/bind_front.h"
+@@ -122,6 +123,7 @@
+   absl::FlagsUsageConfig flag_config;
+   flag_config.contains_help_flags = &HelpFilter;
+   flag_config.contains_helpshort_flags = &HelpShortFilter;
++  flag_config.version_string = [] { return kExtensionVersion; };
+   absl::SetFlagsUsageConfig(flag_config);
+ 
+   absl::SetProgramUsageMessage(kUsage);
+diff --git a/googlesql/tools/execute_query/web/BUILD b/googlesql/tools/execute_query/web/BUILD
+--- a/googlesql/tools/execute_query/web/BUILD
++++ b/googlesql/tools/execute_query/web/BUILD
+@@ -24,5 +24,5 @@
+ gen_string_constant_header_file(
+     name = "page_template_h",
+-    src = "page_template.html",
++    src = "offline_template.html",
+     variable = "kPageTemplate",
+ )
+@@ -134,5 +134,5 @@
+         "inline_bundle.js.h",
+         "page_body.html.h",
+-        "page_template.html.h",
++        "offline_template.html.h",
+         "style.css.h",
+         "table.html.h",
+diff --git a/googlesql/tools/execute_query/web/embedded_resources.cc b/googlesql/tools/execute_query/web/embedded_resources.cc
+--- a/googlesql/tools/execute_query/web/embedded_resources.cc
++++ b/googlesql/tools/execute_query/web/embedded_resources.cc
+@@ -22,5 +22,5 @@
+ #include "googlesql/tools/execute_query/web/inline_bundle.js.h"
+ #include "googlesql/tools/execute_query/web/page_body.html.h"
+-#include "googlesql/tools/execute_query/web/page_template.html.h"
++#include "googlesql/tools/execute_query/web/offline_template.html.h"
+ #include "googlesql/tools/execute_query/web/style.css.h"
+ #include "googlesql/tools/execute_query/web/table.html.h"

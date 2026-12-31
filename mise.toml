@@ -1,0 +1,96 @@
+[tools]
+node = "26.15.1"
+bazelisk = "1.31.0"
+actionlint = "1.7.12"
+"github:jdx/arbitre" = "3.2.0"
+gh = "2.108.0"
+regctl = "0.12.1"
+"github:jdx/packslip" = "1.13.0"
+
+[tasks."ci:lint"]
+description = "Check the CI workflow with actionlint and Arbitre"
+run = [
+  "actionlint .github/workflows/ci.yml",
+  "arbitre --profile pedantic --strict-exit .github/workflows/ci.yml",
+]
+
+[tasks."ci:preview"]
+description = "Preview all CI matrix jobs without executing their steps"
+run = "arbitre run --container --dry-run --event pull_request ci"
+
+[tasks."ci:cache-limit"]
+description = "Bound the hosted runner cache before upload"
+run = "node cache-limit.cjs"
+
+[tasks.lint]
+depends = ["ci:lint"]
+run = [
+  "bash -n build.sh",
+  "bash -n build-ddl.sh",
+  "bash -n ci-cache.sh",
+  "node --check cache-limit.cjs",
+  "bash -n package.sh",
+  "bash -n image.sh",
+  "node --check test.cjs",
+  "node --check compare.cjs",
+  "node --check assets.cjs",
+  "node --check notices.cjs",
+  "node --check packslip.test.cjs",
+  "node --check release.cjs",
+  "node --check release.test.cjs",
+]
+
+[tasks."build:ddl"]
+run = "bash build-ddl.sh"
+
+[tasks."build:google"]
+run = "bash build.sh"
+
+[tasks.build]
+run = [{ task = "build:ddl" }, { task = "build:google" }]
+
+[tasks.test]
+depends = ["build"]
+run = ["node test.cjs", "node compare.cjs tokens.jsonl"]
+
+[tasks.package]
+depends = ["test"]
+run = "bash package.sh"
+
+[tasks.image]
+description = "Build, smoke-test and save a Linux image from the tested executable"
+depends = ["package"]
+run = "bash image.sh"
+
+[tasks.ci]
+description = "Check workflow and build a tested binary archive"
+depends = ["lint", "release:test", "cache:test", "package"]
+
+[tasks."cache:test"]
+run = "bash cache-test.sh"
+
+[tasks.ci-linux]
+description = "Run the binary and image gates on a native Linux host"
+depends = ["ci", "image"]
+
+[tasks."release:test"]
+description = "Test release packaging and publication logic offline"
+run = "node --test release.test.cjs"
+
+[tasks."release:notes"]
+description = "Print release notes without publishing"
+usage = 'arg "<tag>" help="For example, v0.20261203.0-rc.1"'
+run = 'node release.cjs notes "${usage_tag?}"'
+
+[tasks."release:preview"]
+description = "Preview GitHub and GHCR targets and notes offline"
+usage = 'arg "<tag>" help="For example, v0.20261203.0-rc.1"'
+run = 'node release.cjs preview "${usage_tag?}"'
+
+[tasks."release:prepare"]
+description = "Verify downloaded CI artifacts and assemble a local OCI index without publishing"
+run = "node release.cjs prepare"
+
+[tasks."release:publish"]
+description = "Publish verified artifacts on a matching GitHub Actions tag push only"
+run = "node release.cjs publish"

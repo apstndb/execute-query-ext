@@ -1,0 +1,7 @@
+.tmp/
+bin/
+dist/
+artifacts/
+verification.json
+execute-query-ext-*-src.tar.gz
+execute-query-ext-*-ci.tar.gz

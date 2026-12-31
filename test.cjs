@@ -1,0 +1,217 @@
+// Node 20+. No external dependencies or cloud access.
+const assert = require('node:assert/strict');
+const cp = require('node:child_process');
+const fs = require('node:fs');
+const net = require('node:net');
+const path = require('node:path');
+const {once} = require('node:events');
+const {setTimeout: delay} = require('node:timers/promises');
+const exe = path.join(__dirname, 'bin', 'execute_query_ext');
+const baseline = process.env.UPSTREAM_EXECUTE_QUERY;
+function invoke(args, input, cmd=exe, success=true) {
+  const r = cp.spawnSync(cmd, args, {input, encoding:'utf8', timeout:30000});
+  if (r.error) throw r.error;
+  if (success) assert.equal(r.status, 0, String(args) + ': ' + r.stderr);
+  else assert.notEqual(r.status, 0, String(args));
+  return r.stdout + (success ? '' : r.stderr);
+}
+const query = 'SELECT 1 AS x';
+const ddl = ['spanner_ddl_lex','spanner_ddl_parse','spanner_ddl_proto'];
+const create = 'CREATE TABLE T (K INT64, V STRING(-1)) PRIMARY KEY (K)';
+const view = 'CREATE VIEW V SQL SECURITY INVOKER AS SELECT `5abc` AS x FROM (SELECT 1 AS `5abc`)';
+const overflow = 'SELECT 18446744073709551616';
+const modes = ['raw','stream','provider','tokenizer','statement','standalone_provider','keep',
+               'public','public_comments','image','attached'];
+const ordinary = [
+  [['--output_mode=json',query], /"x":\s*"1"/],
+  [['--output_mode=textproto',query], /x: 1/],
+  [['--catalog=sample','SELECT * FROM KeyValue ORDER BY key LIMIT 1'], /Value/],
+  [['--mode=parse','--sql_mode=expression','1+2'], /BinaryExpression/],
+  [[query], /│ 1 │|\| 1 \|/],
+  [['--mode=parse,analyze,execute', query], /QueryStatement[\s\S]*QueryStmt/],
+  [['--mode=unparse,unanalyze,explain', query], /ComputeOp/],
+  [['--mode=execute','--sql_mode=expression','1+2'], /^3/],
+  [['--sql_mode=script','SELECT 9 AS x; SELECT 7 AS y;'], /9[\s\S]*7/],
+  [['--mode=parser','SELECT 1; SELECT 2;'], /IntLiteral\(2\)/],
+  [['--parameters=p=42','SELECT @p AS x'], /42/],
+  [['--mode=parse','-'], /IntLiteral\(1\)/, query],
+  [['--mode=parse','SELECT )'], /Syntax error/i],
+];
+async function inspectorLimits() {
+  // Keep stdin open: even if the launcher ignores SIGALRM, the inspector
+  // must time out on its own before the test watchdog kills it.
+  const helper = path.join(__dirname,'bin','spanner_ddl_inspector');
+  const child = cp.spawn('bash',['-ec','trap "" ALRM\nexec "$@"','_',helper,ddl[2]],
+    {timeout:20000,killSignal:'SIGKILL'});
+  const [code,signal] = await once(child,'exit');
+  assert.equal(code,null);
+  assert.equal(signal,'SIGALRM');
+}
+function inspectorFailures(simple) {
+  // Linux discards the helper's exit status if SIGCHLD stays ignored after
+  // exec. On macOS waitpid still succeeds, so only Linux catches that regression.
+  const limited = ['-ec','trap "" CHLD XFSZ\nulimit -f 8\nexec "$@"','_'];
+  assert.equal(invoke([...limited,exe,'--mode='+ddl.join(','),'-'],'DROP TABLE T','bash'),simple);
+  const tmp = path.join(__dirname,'.tmp');
+  fs.mkdirSync(tmp,{recursive:true});
+  const dir = fs.mkdtempSync(path.join(tmp,'ddl-test-'));
+  try {
+    const output = fs.openSync(path.join(dir,'trace'),'w');
+    try {
+      const helper = path.join(__dirname,'bin','spanner_ddl_inspector');
+      const r = cp.spawnSync('bash',[...limited,helper,ddl[0]],
+        {input:'('.repeat(2048),stdio:['pipe',output,'pipe'],timeout:15000});
+      assert.ifError(r.error);
+      assert.equal(r.signal,'SIGXFSZ');
+    } finally { fs.closeSync(output); }
+    // A helper can exit successfully with only part of its output.
+    const isolated = path.join(dir,'execute_query_ext');
+    fs.copyFileSync(exe,isolated,fs.constants.COPYFILE_FICLONE);
+    fs.writeFileSync(path.join(dir,'spanner_ddl_inspector'),'#!/bin/sh\necho partial\n',{mode:0o755});
+    assert.match(invoke(['--mode='+ddl[2],'DROP TABLE T'],null,isolated,false),/Missing DDL trace status/);
+  } finally { fs.rmSync(dir,{recursive:true,force:true}); }
+}
+function cli() {
+  const {plan, versionBanner} = require('./release.cjs');
+  const ref = process.env.GITHUB_REF || '';
+  const version = ref.startsWith('refs/tags/v0.') ? plan(ref.slice(10)).version : 'dev';
+  assert.equal(invoke(['--version']).trim(), versionBanner(version));
+  const inspect = (sql, modes=ddl) => invoke(['--mode='+modes.join(','),'-'],sql);
+  const simple = inspect('DROP TABLE T');
+  inspectorFailures(simple);
+  // A short trace fits in the output buffer. A failed final flush must
+  // still fail the helper, even though parsing succeeded.
+  const readOnly = fs.openSync('/dev/null','r');
+  try {
+    const r = cp.spawnSync(path.join(__dirname,'bin','spanner_ddl_inspector'),[ddl[2]],
+      {input:'DROP TABLE T',stdio:['pipe',readOnly,'pipe'],timeout:15000});
+    assert.ifError(r.error);
+    assert.equal(r.status,1);
+  } finally { fs.closeSync(readOnly); }
+  assert.match(simple,/ddl_statement \[0:12\)/);
+  assert.match(simple,/drop_table \{\s+table_name: "T"/);
+  assert.equal(inspect('DROP TABLE T'),simple);
+  assert.match(inspect('/*é*/ DROP TABLE T'),/7:11\t"drop"\tDROP\t44524f50/);
+  const length = inspect(create);
+  assert.match(length,/34:36\t"<INTEGER_LITERAL>"\t-1\t2d31/);
+  assert.match(length,/length \[34:36\) -1[\s\S]*OK\n\[spanner_ddl_proto\]\nERROR: .*Invalid length/);
+  assert.match(inspect(create.replace('-1','- 1')),/spanner_ddl_parse\]\nERROR: .*Syntax error/);
+  assert.match(inspect(view,['lex',ddl[1]]),/\[attached\][\s\S]+OK\n\[spanner_ddl_parse\]\nERROR: .*column 46/);
+  assert.match(inspect('DROP TABLE T; DROP TABLE U',[ddl[1]]),/Syntax error/);
+  assert.match(inspect('DROP TABLE T' + '\n' + '9',[ddl[1]]),/T\\n9/);
+  assert.match(invoke(['--mode='+ddl[1],'-'],'a'.repeat(1024*1024+1),exe,false),/1 MiB/);
+  assert.match(invoke(['--mode='+ddl[0],'--output_mode=json',query],null,exe,false),/requires --output_mode=box/);
+  console.log('Emulator DDL: token spans, parse vs proto errors, SQL comparison and single statement passed');
+  for (const [args,re,input] of ordinary) {
+    const data = invoke(args,input);
+    assert.match(data,re);
+    if (baseline) assert.equal(data,invoke(args,input,baseline),String(args));
+  }
+  console.log('Original CLI:', ordinary.length, baseline ? 'byte-identical stdout comparisons' : 'smoke cases');
+  const sql = 'SELECT 123.abc';
+  const all = invoke(['--mode=lex',sql]);
+  for (const stage of modes) assert(all.includes('['+stage+']'),stage);
+  assert.match(all,/7:10\tDECIMAL_INTEGER_LITERAL\t123/);
+  assert.match(all,/7:11\tFLOATING_POINT_LITERAL\t123\./);
+  assert.match(invoke(['--mode=lex,parse,execute','--lexer_stage=public',query]),
+               /\[public\][\s\S]+QueryStatement[\s\S]+1/);
+  const layers = (stages,sql,extra=[]) => invoke(['--mode=lex','--lexer_jsonl',
+    '--lexer_stage='+stages,...extra,'-'],sql).trim().split('\n').map(s=>JSON.parse(s));
+  const big = layers('public,attached',overflow);
+  assert.equal(big.find(x=>x.stage==='public' && 'ok' in x).ok,false);
+  assert.equal(big.at(-1).ok,true);
+  const adjacent = layers('image','SELECT 123.abc/**/+ 1');
+  assert.equal(adjacent[0].sql_escaped,'SELECT 123.abc + 1');
+  const bytes = layers('public_comments',"SELECT /*é*/ r'a\\\r\nb'");
+  assert.equal(bytes.find(x=>x.kind==='COMMENT').hex,'2f2ac3a92a2f');
+  assert.equal(bytes.find(x=>x.kind==='VALUE').hex,'7227615c0d0a6227');
+  assert.equal(layers('attached','SELECT )').at(-1).ok,false);
+  assert.equal(layers('attached','1 + 2',['--sql_mode=expression']).at(-1).ok,true);
+  assert.equal(layers('attached','SELECT 1; SELECT 2;',['--sql_mode=script']).at(-1).ok,true);
+  assert.match(invoke(['--mode=lex','--lexer_stage=bogus',query],null,exe,false),/Invalid --lexer_stage/);
+  assert.match(invoke(['--mode=lex','--output_mode=json',query],null,exe,false),/--lexer_jsonl/);
+  assert.match(invoke(['--mode=lex','--lexer_stage=raw','--sql_file='+path.join(__dirname,'sample.sql')]),/KW_SELECT/);
+  // Statement extraction in upstream --mode=parse uses GetParseTokens. Keep
+  // its failure, even though the independent direct parser trace succeeds.
+  const mixedError = invoke(['--mode=lex,parse','--lexer_stage=public,attached',overflow],null,exe,false);
+  assert.match(mixedError,/\[public\][\s\S]*Invalid integer literal[\s\S]*\[attached\][\s\S]*INTEGER_LITERAL[\s\S]*OK/);
+  if (baseline) assert(mixedError.endsWith(invoke(['--mode=parse',overflow],null,baseline,false)));
+  assert.match(invoke(['--mode=lex,execute','--lexer_jsonl',query],null,exe,false),/requires --mode=lex/);
+  assert.match(invoke(['--web','--lexer_jsonl'],null,exe,false),/cannot be used with --web/);
+  console.log('Lexer CLI: all stages, byte images, JSONL, failures, mixed modes, expression and script passed');
+}
+
+async function web() {
+  const probe=net.createServer();
+  probe.listen(0,'127.0.0.1');
+  await once(probe,'listening');
+  const port=probe.address().port;
+  await new Promise(resolve=>probe.close(resolve));
+  const base='http://127.0.0.1:'+port+'/';
+  const child=cp.spawn(exe,['--web','--port='+port],
+    {stdio:['ignore','ignore','inherit'],env:{...process.env,EQEXT_LISTEN_ALL:'0'}});
+  const exit=once(child,'exit');
+  try {
+    let html;
+    for(let i=0;i<100;i++){
+      if(child.exitCode!=null) throw Error('Server exited: '+child.exitCode);
+      try { html=await (await fetch(base,{signal:AbortSignal.timeout(3000)})).text(); break; }
+      catch { await delay(100); }
+    }
+    assert(html && html.includes('id="mode-lex"'),'Lexer mode control missing');
+    assert(html.includes('id="mode-execute"'));
+    assert.doesNotMatch(html, /<(?:script|link)\b[^>]*(?:src|href)="(?:https?:)?\/\//i);
+    assert.equal(html.match(/src="data:text\/javascript;base64,/g)?.length,3);
+    async function submit(sql, modes) {
+      const body = new URLSearchParams({query:sql,sql_mode:'query'});
+      for(const mode of modes) body.append('mode',mode);
+      const r=await fetch(base,{method:'POST',body,signal:AbortSignal.timeout(15000)});
+      assert.equal(r.status,200);
+      return r.text();
+    }
+    const normal=await submit(query,['execute','parse','analyze']);
+    const definition=await submit(create,ddl);
+    assert.match(definition,/<section class="lexer-results" aria-labelledby="([^"]+)">\s*<h3 id="\1">Inspection<\/h3>/);
+    for (const name of ddl) {
+      assert(definition.includes('<summary>'+name+'</summary>'),name);
+      assert.match(definition,new RegExp('value="'+name+'"[^>]+checked'));
+    }
+    assert.match(definition,/34:36[\s\S]+length \[34:36\) -1[\s\S]+Invalid length/);
+    assert.doesNotMatch(definition,/class="output executed"/);
+    const comparison=await submit(view,['lex',ddl[1]]);
+    assert(comparison.includes('<summary>attached</summary>') && comparison.includes('column 46'));
+    const escape=await submit("CREATE VIEW V SQL SECURITY INVOKER AS SELECT '<script>notCode</script>' AS x",ddl);
+    assert(!escape.includes('<script>notCode</script>') && escape.includes('&lt;script&gt;'));
+    console.log('Web: Spanner DDL modes, comparisons and escaping passed');
+    assert(!normal.includes('class="lexer-results"'));
+    assert(normal.includes('QueryStatement') && normal.includes('class="output executed"'));
+    for (const mark of ['ast-node','ast-col ','ast-range']) {
+      assert(normal.includes('<span class="'+mark), 'Missing tree markup: '+mark);
+    }
+    const mixed=await submit(query,['lex','parse','execute']);
+    assert(mixed.includes('QueryStatement') && mixed.includes('class="output executed"'));
+    for(const mode of modes)assert(mixed.includes('<summary>'+mode+'</summary>'),mode);
+    const diag=await submit(overflow,['lex']);
+    assert(diag.includes('Invalid integer literal') && diag.includes('INTEGER_LITERAL'));
+    assert(!diag.includes('class="output executed"'));
+    const unsafe=await submit("SELECT '<script>alert(99)</script>'",['lex']);
+    assert(!unsafe.includes('<script>alert(99)</script>'));
+    assert(unsafe.includes('&lt;script&gt;'));
+    const labels=Array.from({length:8},(_,i)=>'thread_probe_'+i+'_end');
+    await Promise.all(labels.map(async label=>{
+      const page=await submit('CREATE VIEW V SQL SECURITY INVOKER AS SELECT 1 AS '+label,['lex',ddl[2]]);
+      const proto=page.split('<summary>spanner_ddl_proto</summary>')[1].split('</details>')[0];
+      assert(proto.includes(label) && !labels.some(x=>x!==label&&proto.includes(x)));
+      const section=page.split('<summary>attached</summary>')[1].split('</details>')[0];
+      assert(section.includes(label));
+      assert(!labels.some(x=>x!==label&&section.includes(x)));
+    }));
+    console.log('Web: original, lexer-only, mixed, escaping, overflow and concurrent traces passed');
+  } finally {
+    if (child.exitCode == null && child.signalCode == null) child.kill('SIGTERM');
+    // Only this test's own loopback server. Some hosts ignore SIGTERM.
+    const force = setTimeout(() => child.kill('SIGKILL'), 3000);
+    try { await exit; } finally { clearTimeout(force); }
+  }
+}
+(async()=>{cli();await Promise.all([web(),inspectorLimits()])})().catch(err=>{console.error(err);process.exitCode=1});
