@@ -193,8 +193,15 @@ function cli() {
     const result = invoke([...batch,...extra,'-'],lines.join('\n')).trim().split('\n');
     assert.deepEqual(result.map(s=>JSON.parse(s)),expected);
   }
-  const invalid = ['{','', '{"id":"bad","sql_base64":"%%"}','x'.repeat(131073),
-                   frame('large',Buffer.alloc(65537))];
+  const mib = 1024 * 1024;
+  const boundary = query.padStart(mib);
+  const maxFrame = frame('limit',boundary).padEnd(2*mib);
+  const accepted = invoke([...batch,'--lexer_stage=public','-'],maxFrame+'\n')
+    .trim().split('\n').map(s=>JSON.parse(s));
+  assert.deepEqual(accepted,[{id:'limit',frame:1,event:'begin'},...layers('public',boundary),
+    {id:'limit',frame:1,event:'end'}]);
+  const invalid = ['{','', '{"id":"bad","sql_base64":"%%"}',maxFrame+' ',
+                   frame('large',boundary+' ')];
   const recovered = invoke([...batch,'--lexer_stage=public','-'],
     [...invalid,frame('last',query)].join('\n')+'\n').trim().split('\n').map(s=>JSON.parse(s));
   assert.deepEqual(recovered.slice(0,5),[null,null,'bad',null,'large'].map((id,i)=>

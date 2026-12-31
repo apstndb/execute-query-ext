@@ -88,7 +88,7 @@ bin/execute_query_ext --web --port=8080
 | `--lexer_stage=raw,attached` | `all` | Run independent probes in the given order. Use exact comma-separated names without spaces, or `all` alone. Does not select `--mode=lex` on its own. |
 | `--lexer_jsonl` | off | Emit CLI JSON Lines. Requires `--mode=lex` alone; leave `--output_mode=box` for all lexer modes, including JSON Lines. |
 | `--lexer_ranges` | off | With `--lexer_jsonl`, omit images, hex, reconstructed SQL and diagnostics. Kinds and lengths remain visible; `image` emits only status. |
-| `--input_format=jsonl` | `sql` | With `--mode=lex --lexer_jsonl -`, send one object per line (128 KiB max): string `id` (256 bytes max), padded standard `sql_base64` (64 KiB decoded max). |
+| `--input_format=jsonl` | `sql` | With `--mode=lex --lexer_jsonl -`, send one object per line (2 MiB max): string `id` (256 bytes max), padded standard `sql_base64` (1 MiB decoded max). |
 | `--reserved_keywords` | `ALL` | Start with `ALL` or `NONE`, then apply comma-separated overrides such as `-QUALIFY,+ALIGN` to reservable keywords independently of feature flags. |
 | `--show_language_options` | off | Print effective GoogleSQL features and reserved optional keywords as JSON without SQL input. |
 | `--inspection_jsonl` | off | CLI only, default box writer, `parse` and/or Spanner DDL modes. Does not execute SQL. |

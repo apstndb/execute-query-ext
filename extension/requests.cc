@@ -10,8 +10,8 @@
 namespace eqext {
 namespace {
 // Bound memory before decoding, not just after getline has allocated the line.
-constexpr size_t kMaxFrame = 128 * 1024;
-constexpr size_t kMaxSql = 64 * 1024;
+constexpr size_t kMaxSql = 1024 * 1024;
+constexpr size_t kMaxFrame = 2 * kMaxSql;  // Room for base64, ID and JSON framing.
 
 bool Decode(const std::string& line, std::string* id, std::string* sql) {
   googlesql::JSONParsingOptions options;
