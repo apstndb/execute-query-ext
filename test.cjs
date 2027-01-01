@@ -92,6 +92,9 @@ function cli() {
     {...root,statement:3,start:19,end:27},{stage:'parse',ok:false}]);
   assert.deepEqual(outcomes('SELECT 1; SELECT ;'),[root,rejected,{stage:'parse',ok:false}]);
   assert.deepEqual(outcomes(overflow),[{...rejected,statement:1},{stage:'parse',ok:false}]);
+  // Literal validation in GetParseTokens can stop statement splitting early.
+  assert.deepEqual(outcomes('SELECT 1; '+overflow+'; SELECT 2;'),
+    [root,rejected,{stage:'parse',ok:false}]);
   assert.deepEqual(outcomes('1',['parse'],['--sql_mode=expression']),
     [{...root,kind:'IntLiteral',end:1},{stage:'parse',ok:true}]);
   assert.deepEqual(outcomes('SELECT 1; SELECT 2',['parse'],['--sql_mode=script'])
@@ -113,11 +116,16 @@ function cli() {
       {input:'DROP TABLE T',stdio:['pipe',readOnly,'pipe'],timeout:15000});
     assert.ifError(r.error);
     assert.equal(r.status,1);
-    const stream = cp.spawnSync(exe,['--mode=lex','--lexer_jsonl','--lexer_stage=raw',query],
-      {stdio:['ignore',readOnly,'pipe'],timeout:15000});
-    assert.ifError(stream.error);
-    assert.equal(stream.status,1);
-    assert.match(stream.stderr.toString(),/Cannot write lexer JSON Lines/);
+    for (const [args,error] of [
+      [['--show_language_options'],/Cannot write language options/],
+      [['--mode=lex','--lexer_jsonl','--lexer_stage=raw',query],/Cannot write lexer JSON Lines/],
+      [['--mode=parse','--inspection_jsonl',query],/Cannot write outcomes/],
+    ]) {
+      const stream = cp.spawnSync(exe,args,{stdio:['ignore',readOnly,'pipe'],timeout:15000});
+      assert.ifError(stream.error);
+      assert.equal(stream.status,1);
+      assert.match(stream.stderr.toString(),error);
+    }
   } finally { fs.closeSync(readOnly); }
   assert.match(simple,/ddl_statement \[0:12\)/);
   assert.match(simple,/drop_table \{\s+table_name: "T"/);
@@ -201,11 +209,11 @@ function cli() {
   const frame = (id,sql)=>JSON.stringify({id,sql_base64:Buffer.from(sql).toString('base64')});
   const samples = ['', 'SELECT \0',Buffer.from([0xe3,0x81]),"SELECT 'open",query];
   for (const extra of [[],['--lexer_ranges']]) {
-    const lines = samples.map((sql,i)=>frame('x"\n'+i,sql));
+    const lines = samples.map((sql,i)=>frame('x",\\,\n'+i,sql));
     const expected = samples.flatMap((sql,i)=>{
       const rows = layers('all',sql,extra);
       assert.deepEqual(rows.filter(r=>'ok' in r).map(r=>r.stage).sort(),[...modes].sort());
-      const key = {frame:i+1,id:'x"\n'+i};
+      const key = {frame:i+1,id:'x",\\,\n'+i};
       return [{...key,event:'begin'},...rows,{...key,event:'end'}];
     });
     const result = invoke([...batch,...extra,'-'],lines.join('\n')).trim().split('\n');
@@ -218,14 +226,20 @@ function cli() {
     .trim().split('\n').map(s=>JSON.parse(s));
   assert.deepEqual(accepted,[{id:'limit',frame:1,event:'begin'},...layers('public',boundary),
     {id:'limit',frame:1,event:'end'}]);
-  const invalid = ['{','', '{"id":"bad","sql_base64":"%%"}',maxFrame+' ',
-                   frame('large',boundary+' ')];
+  const invalid = [
+    ['{',null], ['',null], ['{"id":"bad","sql_base64":"%%"}','bad'],
+    [maxFrame+' ',null], [frame('large',boundary+' '),'large'],
+    ['{"id":"first","id":"last","sql_base64":""}',null],
+    ['{"id":"x","sql_base64":"","sql_base64":"MQ=="}',null],
+    ['{"id":"x","sql_base64":"","\\u0069d":"x"}',null],
+  ];
+  const last = {id:'last',frame:invalid.length+1};
   const recovered = invoke([...batch,'--lexer_stage=public','-'],
-    [...invalid,frame('last',query)].join('\n')+'\n').trim().split('\n').map(s=>JSON.parse(s));
-  assert.deepEqual(recovered.slice(0,5),[null,null,'bad',null,'large'].map((id,i)=>
-    ({id,frame:i+1,event:'end',error:'invalid_request'})));
-  assert.deepEqual(recovered.slice(5),[{id:'last',frame:6,event:'begin'},...layers('public',query),
-    {id:'last',frame:6,event:'end'}]);
+    [...invalid.map(([line])=>line),frame('last',query)].join('\n')+'\n').trim().split('\n').map(s=>JSON.parse(s));
+  assert.deepEqual(recovered,[
+    ...invalid.map(([,id],i)=>({id,frame:i+1,event:'end',error:'invalid_request'})),
+    {...last,event:'begin'},...layers('public',query),{...last,event:'end'},
+  ]);
   invoke([...batch,query],null,exe,false);
   invoke(['--input_format=jsonl','--mode=execute','-'],'',exe,false);
   assert.equal(big.find(x=>x.stage==='public' && 'ok' in x).ok,false);

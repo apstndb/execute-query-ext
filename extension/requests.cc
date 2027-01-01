@@ -20,6 +20,20 @@ bool Decode(const std::string& line, std::string* id, std::string* sql) {
   if (!value.ok()) return false;
   auto obj = value->GetConstRef();
   if (!obj.IsObject()) return false;
+  // JSONValue keeps only the first occurrence of a key. In this validated
+  // flat object, a second unquoted comma means an extra member, even if
+  // the duplicate key was spelled with a Unicode escape. Don't echo its ID.
+  bool quoted = false;
+  int separators = 0;
+  for (size_t i = 0; i < line.size(); ++i) {
+    if (line[i] == '\\') {
+      ++i;
+    } else if (line[i] == '"') {
+      quoted = !quoted;
+    } else if (!quoted && line[i] == ',' && ++separators > 1) {
+      return false;
+    }
+  }
   auto key = obj.GetMemberIfExists("id");
   if (!key || !key->IsString() || key->GetStringRef().size() > 256) return false;
   *id = key->ToString();

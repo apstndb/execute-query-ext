@@ -172,8 +172,10 @@ See [DESIGN.md](DESIGN.md) for the workspace injection and patch boundary.
 
 ### CLI record boundaries
 
-- `--input_format=jsonl`: `begin` and `end` events carry the one-based `frame` and echoed `id`. Stage rows in between use request-relative byte offsets. Invalid frames emit just `end` with `error: "invalid_request"` and a null ID if unavailable. IDs are visible even with `--lexer_ranges`.
+- `--input_format=jsonl`: Supply exactly one `id` and one `sql_base64` per object. Duplicate keys are invalid. The `begin` and `end` events carry the one-based `frame` and echoed `id`. Stage rows in between use request-relative byte offsets. An invalid frame emits only `end` with `error: "invalid_request"` and a null ID if unavailable or ambiguous. Processing resumes on the next line. IDs are visible even with `--lexer_ranges`.
 - `--inspection_jsonl`: `parse` emits one-based `statement` records with root `kind`, `start`, `end` or `error: "rejected"`, then an aggregate `ok`. Each DDL mode emits its own `ok` record; successful DDL parsing includes the root span. Lexing to EOF does not imply syntax acceptance. Treat `interrupted`, a missing terminal record or a nonzero exit as an incomplete run.
+
+In query mode, a rejection does not tell you how many statements were visited. For example, `SELECT 1; SELECT ; SELECT 2;` reports all three statements. With `SELECT 18446744073709551616` in the middle, `GetParseTokens` stops splitting at statement 2. Both runs exit 0 with `ok: false`. Inspect statements separately if you need an outcome for each one.
 
 ## Releases
 

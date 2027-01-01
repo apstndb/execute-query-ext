@@ -12,6 +12,11 @@
 - [Inspector](extension/lexer.cc): runs each requested stage independently without global tokenizers or stream redirection, emitting zero-based half-open `[start, end)` byte spans alongside C-escaped images and lossless hex. Stage rejections are recorded as data rather than suppressing later stages; macro expansion, catalogs, statement splitting, and query execution stay upstream responsibilities.
 - [Distribution](patches/03-distribution.patch): wires `kExtensionVersion` (`ext_version.h`) into `--version` and swaps `page_template.html` for `offline_template.html`, which `assets.cjs` builds from SHA-512-pinned Highlight.js `10.7.3` `data:` URLs. Match upstream to preserve the syntax tree spans used for hover highlighting. Re-test normal and mixed modes whenever rebasing the patches.
 
+## CLI-only probes
+
+- [CLI options](patches/05-cli.patch) separates reservable keywords from feature selection and exposes the effective language options. [ReadRequests](extension/requests.cc) bounds each JSONL frame before decoding it, then sends each accepted input through the lexer independently. Streaming rows avoids buffering the entire trace, but individual GoogleSQL stages can still materialize tokens. Ranges-only output omits token text, not IDs or structural information.
+- [Structured outcomes](patches/06-outcomes.patch) reports parse roots and stage status without executing SQL. Query mode retains the upstream statement splitter: a tokenization error can prevent later statements from reaching the parser. DDL modes inspect the original unsplit input. Rejection is a result; output failures must fail the command.
+
 ## Emulator DDL boundary
 
 - [Emulator 1.5.63](https://github.com/GoogleCloudPlatform/cloud-spanner-emulator/tree/660a58a8d0f9f8440386bed475271fce0301d9cf) depends on its own [patched GoogleSQL 2026.11.3](https://github.com/GoogleCloudPlatform/cloud-spanner-emulator/blob/660a58a8d0f9f8440386bed475271fce0301d9cf/MODULE.bazel#L235-L245). Linking both dependency graphs into one binary risks symbol and protobuf registration conflicts. [build-ddl.sh](build-ddl.sh) checks the pin in `emulator.txt`, copies [ddl/](ddl/) into a new package in the disposable Emulator workspace and builds just the inspector. No Emulator server is needed.

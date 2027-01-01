@@ -20,7 +20,7 @@ diff --git a/googlesql/tools/execute_query/execute_query.cc b/googlesql/tools/ex
 +          "Print effective GoogleSQL features and reservable keywords as JSON, without SQL.");
 
  namespace googlesql {
-@@ -66,3 +70,20 @@
+@@ -66,3 +70,21 @@
    const bool has_args = !args.empty();
 +  if (has_web && absl::GetFlag(FLAGS_lexer_ranges)) {
 +    return absl::InvalidArgumentError("--lexer_ranges cannot be used with --web");
@@ -36,12 +36,13 @@ diff --git a/googlesql/tools/execute_query/execute_query.cc b/googlesql/tools/ex
 +    }
 +    ExecuteQueryConfig config;
 +    GOOGLESQL_RETURN_IF_ERROR(InitializeExecuteQueryConfig(config));
-+    std::cout << eqext::LanguageJson(config.analyzer_options().language()) << '\n';
++    std::cout << eqext::LanguageJson(config.analyzer_options().language()) << '\n' << std::flush;
++    if (!std::cout) return absl::InternalError("Cannot write language options");
 +    return absl::OkStatus();
 +  }
 
    int input_modes_selected = (has_interactive ? 1 : 0) + (has_web ? 1 : 0) +
-@@ -91,3 +112,11 @@
+@@ -91,3 +113,11 @@
                     MakeWriterFromFlags(config, std::cout));
 +  if (format == "jsonl") {
 +    if (config.tool_modes().size() != 1) {
